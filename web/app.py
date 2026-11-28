@@ -254,10 +254,12 @@ def create_app():
 
     @app.get('/api/tasks/<task_id>')
     def api_task(task_id):
+        """轮询任务状态；since 为前端已收到的日志条数，只回传新增部分"""
         task = _TASKS.get(task_id)
         if not task:
             return jsonify({'error': '任务不存在或已过期'}), 404
-        return jsonify(task.snapshot())
+        since = request.args.get('since', type=int) or 0
+        return jsonify(task.snapshot(max(0, since)))
 
     @app.post('/api/tasks/<task_id>/cancel')
     def api_task_cancel(task_id):

@@ -7,7 +7,7 @@
   var state = {
     taskId: null,
     polling: false,
-    logLength: 0,
+    logTotal: 0,           /* 已渲染的累计日志条数：轮询按它增量取日志 */
     galleryName: '',       /* 目录名：接口定位用 */
     galleryPlatform: '',
     galleryLabel: '',      /* 平台显示名 */
@@ -284,7 +284,7 @@
       range: $('rangeSelect').value
     };
     $('logBox').textContent = '';
-    state.logLength = 0;
+    state.logTotal = 0;
     $('failureBox').classList.add('hidden');
     syncUpdateBtn();
     nextBatchItem();
@@ -312,7 +312,7 @@
     /* 刷新页面后恢复运行中的关注列表任务时，自动切到对应方式 */
     if (task.mode === 'following') setDownloadMode('following');
     state.taskId = task.id;
-    state.logLength = 0;
+    state.logTotal = 0;     /* 新任务：日志从头累积（批量时日志框内容保留） */
     state.lastPhase = task.phase;
     /* 批量更新时保留前面博主的日志，整批共用一块日志框 */
     if (!state.batch) {
@@ -328,7 +328,8 @@
     if (!state.taskId || state.polling) return;
     state.polling = true;
     try {
-      var task = await api('/api/tasks/' + state.taskId);
+      var task = await api('/api/tasks/' + state.taskId +
+        '?since=' + state.logTotal);
       renderTask(task);
       if (task.status === 'running') {
         setTimeout(function () {
@@ -430,24 +431,31 @@
     if (task.status === 'running') {
       $('cancelBtn').disabled = false;
     }
-    appendLogs(task.logs || []);
+    appendLogs(task);
     if (task.failures && task.failures.length) {
       renderFailures(task.failures);
     }
     syncUpdateBtn();
   }
 
-  function appendLogs(logs) {
+  /* 日志增量渲染
+
+     服务端只保留最近若干条日志（更早的被丢掉），所以不能拿「日志数组长度」
+     当游标：用累计条数 log_total 判断是否有新日志，task.logs 里就是尚未渲染
+     的那几条，取回即追加，不会因为尾部截断而卡住。 */
+  function appendLogs(task) {
     var box = $('logBox');
-    if (logs.length < state.logLength) {
+    var logs = task.logs || [];
+    var total = typeof task.log_total === 'number' ? task.log_total : 0;
+    /* 换了任务或服务端日志被重置：清空重来 */
+    if (total < state.logTotal) {
       box.textContent = '';
-      state.logLength = 0;
+      state.logTotal = 0;
     }
-    if (logs.length === state.logLength) return;
-    var slice = logs.slice(state.logLength);
-    state.logLength = logs.length;
+    if (!logs.length) return;
+    state.logTotal = total;
     var text = box.textContent === '等待任务…' ? '' : box.textContent;
-    box.textContent = text + slice.join('\n') + '\n';
+    box.textContent = text + logs.join('\n') + '\n';
     box.scrollTop = box.scrollHeight;
   }
 
@@ -602,7 +610,7 @@
       range: $('rangeSelect').value
     };
     $('logBox').textContent = '';
-    state.logLength = 0;
+    state.logTotal = 0;
     $('failureBox').classList.add('hidden');
     syncUpdateBtn();
     nextBatchItem();
@@ -789,7 +797,7 @@
       done: 0, failed: 0, errors: [], stopped: false
     };
     $('logBox').textContent = '';
-    state.logLength = 0;
+    state.logTotal = 0;
     $('failureBox').classList.add('hidden');
     syncUpdateBtn();
     nextBatchItem();
