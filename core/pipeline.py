@@ -2,13 +2,16 @@
 """
 任务编排
 
-一次任务固定为：认平台 → 取目标标识 → 抓取 → 定位存储 → 交给平台下载。
-抓取与下载的细节都由平台实现承担，这里只做流程与状态衔接。
+一次任务固定为：认平台 → 取目标标识 → 逐页抓取并下载 → 收尾。
+抓取与下载交替串行：每抓完一页就在本页内逐篇提取并下载，本页处理完才翻
+下一页。抓取的细节由平台实现承担，页内调度与失败汇总在 core.pageflow，
+这里只做流程与状态衔接。
 """
 
 import time
 
 from core import registry, store
+from core.pageflow import PageFlow
 from core.utils import safe_name
 
 
@@ -24,6 +27,9 @@ def run(url, month_days, task):
     """
     执行一次「抓取并下载」
 
+    一页抓完立即下载本页，一页处理完才拉下一页。单链接失败不影响本页其余
+    链接，单页失败不中断后续分页，流程持续到全部分页处理完毕。
+
     Args:
         url:        博主主页链接
         month_days: 只要最近若干天的作品；0 表示全部
@@ -31,7 +37,6 @@ def run(url, month_days, task):
 
     Raises:
         ValueError: 链接无法识别或平台参数非法
-        RuntimeError: 抓取失败（无作品、未登录等）
     """
     platform = resolve_platform(url)
     target = platform.parse_target(url)
@@ -44,6 +49,7 @@ def run(url, month_days, task):
     # 平台一拿到昵称 / 主页链接 / uid / 粉丝数就回调这里：博主目录与
     # author.json 立即落盘，不必等抓取结束（中途取消也能留下记录）
     registered = {'blogger': None, 'record': None, 'created': False}
+    activated = {'done': False}
 
     def announce(raw_name, blogger, renamed):
         """改名与登记都走同一种提示：改名或撞名时把实际目录名说出来"""
@@ -64,6 +70,8 @@ def run(url, month_days, task):
         一次任务只允许一次别名修改：目录名以「刚拿到的主页信息」为准，
         后续回调（平台可能多次上报、抓取结束也可能再回传昵称）不再触发
         attach，避免同一次任务里目录名被反复改来改去。
+
+        目录一就绪就把本次目标登记给 store：页内下载立刻可以落盘。
         """
         info = info or {}
         folder = safe_name(info.get('nickname') or '') or target
@@ -89,64 +97,90 @@ def run(url, month_days, task):
         registered['blogger'] = blogger
         registered['record'] = record
         announce(folder, blogger, renamed)
+        if not activated['done'] and store.current() is None:
+            store.activate(blogger)
+            activated['done'] = True
 
-    # ---------------- 抓取 ----------------
+    # 页流水线：抓取器每抓完一页直接回调 handle_page，本页内逐篇串行下载
+    flow = PageFlow(platform, should_stop=task.stop_flag.is_set,
+                    on_progress=task.push, register=register)
+
+    # ---------------- 抓取与下载（逐页交替） ----------------
     task.set_phase('scrape')
-    result = platform.scrape(target, options,
-                             on_progress=task.push,
-                             should_stop=task.stop_flag.is_set,
-                             on_profile=register)
-
-    if task.stop_flag.is_set() or result.get('cancelled'):
-        task.mark('cancelled', '抓取已取消')
-        return
-
-    # ---------------- 存储定位 ----------------
-    # 目录名在「拿到主页信息」时就已定下：一次任务只改一次名。这里只兜底——
-    # 主页信息没上报过（拿不到昵称）才用抓取结果里的昵称建目录，不二次改名。
-    blogger = registered['blogger']
-    if blogger is None:
-        folder_name = safe_name(result.get('nickname') or '') or target
-        blogger, created, renamed = store.attach(platform.key, folder_name,
-                                                 result.get('user_id') or '')
-        registered['created'] = registered['created'] or created
-        if blogger:
-            announce(folder_name, blogger, renamed)
-    if not blogger:
-        task.mark('error', '博主目录不可用：{}'.format(
-            safe_name(result.get('nickname') or '') or target))
-        return
-    task.set_name(blogger.nickname or blogger.name)
-    # 登记 uid / 昵称 / 主页链接 / 粉丝数（author.json），昵称一律用目录名里的，
-    # 不传抓取结果里的昵称，避免旧昵称把刚改好的名字覆盖回去
-    blogger.save_record(result.get('user_url') or '',
-                        result.get('user_id') or '',
-                        result.get('follower_count'))
-
-    # ---------------- 下载组装 ----------------
-    task.set_phase('download')
-    # 登记本次任务目标：下载层只向 store 要路径，不再接收博主对象
-    store.activate(blogger)
+    result = {}
+    failure = ''
     try:
-        stats = platform.assemble(result,
-                                  on_progress=task.push,
-                                  should_stop=task.stop_flag.is_set,
-                                  media_label=platform.media_label) or {}
+        result = platform.scrape(target, options,
+                                 on_progress=task.push,
+                                 should_stop=task.stop_flag.is_set,
+                                 on_profile=register,
+                                 on_page=flow.handle_page) or {}
+    except Exception as exc:
+        # 分页抓取失败：已抓/已下载的内容保留，不伪造下一页游标
+        failure = str(exc)
+
+    try:
+        if store.current() is None and (result.get('nickname') or '').strip():
+            # 主页信息一次都没上报过：用抓取结果里的昵称 / uid 兜底登记
+            register({'nickname': result.get('nickname') or '',
+                      'user_id': result.get('user_id') or '',
+                      'user_url': result.get('user_url') or '',
+                      'follower_count': result.get('follower_count')})
+
+        blogger = registered['blogger']
+        if blogger is not None:
+            task.set_name(blogger.nickname or blogger.name)
+            # 登记 uid / 昵称 / 主页链接 / 粉丝数（author.json），昵称一律用目录名里的，
+            # 不传抓取结果里的昵称，避免旧昵称把刚改好的名字覆盖回去
+            blogger.save_record(result.get('user_url') or '',
+                                result.get('user_id') or '',
+                                result.get('follower_count'))
+
+        # 目录就绪前暂存的页在这里补齐
+        flow.flush_pending()
+        if flow.pending:
+            task.push({'stage': 'notice',
+                       'message': '{} 页因博主目录不可用而未处理'.format(
+                           len(flow.pending))})
+
+        cancelled = (task.stop_flag.is_set() or flow.cancelled
+                     or bool(result.get('cancelled')))
+        _finish(task, flow, blogger, registered, failure, target, cancelled)
     finally:
         store.clear()
 
-    # 平台一条都没挑出来：撤掉本次任务刚建的空目录
-    if not stats.get('total'):
+
+def _finish(task, flow, blogger, registered, failure, target, cancelled):
+    """收尾：抓取失败 / 取消 / 没有可下载内容 / 正常完成"""
+    if failure:
+        task.set_failures(flow.failures)
+        task.mark('error', '抓取失败：{}'.format(failure))
+        return
+
+    if cancelled:
+        task.set_failures(flow.failures)
+        task.mark('cancelled', '任务已取消')
+        return
+
+    if blogger is None:
+        task.mark('error', '博主目录不可用：{}'.format(target))
+        return
+
+    # 一篇都没选中：撤掉本次任务刚建的空目录
+    if not flow.entries_total:
         if registered['created']:
             blogger.delete()
         task.mark('error', '没有可下载内容：可能未登录、没有公开作品、已全部下载过，'
                            '或超出所选时间范围')
         return
 
-    if task.stop_flag.is_set():
-        task.mark('cancelled', '任务已取消')
-    elif task.is_running():
-        task.mark('done')
+    task.set_failures(flow.failures)
+    if flow.skipped:
+        task.push({'stage': 'notice',
+                   'message': '跳过 {} 篇缺少发布时间或没有可下载内容的内容'
+                              .format(flow.skipped)})
+    task.mark('done', '下载完成：成功 {} 个链接，失败 {} 个链接'.format(
+        flow.links_ok, flow.links_failed))
 
 
 def mark_downloaded(platform, users):

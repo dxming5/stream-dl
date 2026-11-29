@@ -353,68 +353,12 @@ textarea {
   display: none !important;
 }
 
-/* ---------- 进度 ---------- */
+/* ---------- 日志 ---------- */
 
 .divider {
   height: 1px;
   background: var(--line);
   margin: 12px 0 12px;
-}
-
-/* 进度条独占一行；文字绝对定位叠在条上，不占位也不改变条长 */
-.progress-row {
-  position: relative;
-}
-
-.progress {
-  height: 10px;
-  border-radius: 999px;
-  background: #12161d;
-  border: 1px solid var(--line);
-  overflow: hidden;
-}
-
-.bar {
-  height: 100%;
-  width: 0;
-  border-radius: 999px;
-  background: linear-gradient(90deg, #2f7bff, #7a4dff);
-  transition: width .3s ease;
-}
-
-/* 叠在 10px 条上的进度文字：不进条内，避开 overflow 裁剪 */
-.progress-text {
-  position: absolute;
-  top: 50%;
-  right: 8px;
-  transform: translateY(-50%);
-  font-size: 10px;
-  line-height: 1;
-  color: #e6edf9;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, .65);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  pointer-events: none;
-  /* 博主名 + 百分比横排：名字可收缩，百分比不收缩 */
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  max-width: calc(100% - 16px);
-}
-
-.progress-name {
-  min-width: 0; /* 允许收缩，否则 ellipsis 不生效 */
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.progress-name:empty {
-  display: none; /* 抓取阶段没有名字时不留 gap 空隙 */
-}
-
-.progress-value {
-  flex: none; /* 百分比与条数永远完整显示 */
 }
 
 .log {

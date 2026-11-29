@@ -9,6 +9,7 @@
 """
 
 import os
+import re
 import ssl
 import configparser
 
@@ -53,8 +54,31 @@ _parser.read(_locate_config(), encoding='utf-8')
 CONFIGURED_DOWNLOAD_DIR = _parser.get('download', 'download_dir', fallback='download/')
 DOWNLOAD_TIMEOUT = _parser.getint('download', 'timeout', fallback=30)
 MAX_RETRY = _parser.getint('download', 'max_retry', fallback=3)
-# 同时下载的 URL 数；配错或为 1 时按 1 处理（即逐个下载），上限 16
-DOWNLOAD_WORKERS = min(max(1, _parser.getint('download', 'workers', fallback=4)), 16)
+
+
+def _parse_gap(raw, fallback):
+    """把 "min,max" 解析成两个非负秒数；无效值回退"""
+    try:
+        parts = [part for part in re.split(r'[,，\s/\-~～]+', str(raw or '').strip())
+                 if part]
+        if len(parts) == 1:
+            low = high = float(parts[0])
+        elif len(parts) >= 2:
+            low, high = float(parts[0]), float(parts[1])
+        else:
+            return fallback
+        low, high = max(0.0, low), max(0.0, high)
+        if high < low:
+            low, high = high, low
+        return low, high
+    except (TypeError, ValueError):
+        return fallback
+
+
+WAIT_MIN, WAIT_MAX = _parse_gap(
+    _parser.get('download', 'interval', fallback='0.5,1.5'),
+    (0.5, 1.5))
+# 流水线全程串行下载（篇与篇、篇内地址逐个处理），[download] workers 已废弃、不再读取
 
 
 # ---------------- 网络 ----------------

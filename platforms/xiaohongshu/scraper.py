@@ -7,7 +7,10 @@
 1. 首屏约 60 条由页面状态下发（SSR），首页不发列表请求，
    只监听接口会整页丢失，因此先读页面状态再监听接口分页；
 2. 列表只用来发现条目，数据不全（可能不带媒体地址），一律带 xsec_token
-   打开详情取完整数据；详情页对 xsec_source 敏感，两个来源参数都试一次；
+   打开详情取完整数据；详情页对 xsec_source 敏感，两个来源参数都试一次。
+   每取到一条详情就通过 on_page 立刻交给编排层下载，下载完再取下一条，
+   不会等整批详情取完才统一下载；成功 ID 由编排层在整批结束时统一落盘，
+   平台层不再把一条详情伪装成一页；
 3. 登录态看 web_session（a1 只是设备标识），浏览器数据目录与抖音隔离。
 
 笔记字段读取（ID / 作者 / 时间 / token）也在这里；图文视频判定、去水印、
@@ -18,7 +21,7 @@ import json
 import re
 import time
 
-from core import browser, settings
+from core import browser, config
 from core.utils import safe_name
 
 LIST_MARK = '/api/sns/web/v1/user_posted'   # 主页笔记列表
@@ -364,13 +367,16 @@ def open_detail(context, note, timeout_ms):
     return None
 
 
-def fill_details(context, notes, options, on_progress=None, should_stop=None,
-                 verbose=False, skip_ids=None):
+def fill_details(context, notes, options, should_stop=None, skip_ids=None,
+                 on_note=None):
     """
     逐条取详情：列表数据只用于发现笔记，下载一律用详情
 
     没有 xsec_token 或详情打不开的笔记直接丢弃，不拿列表数据凑数；
     已经下载过的（skip_ids 命中）连详情页都不打开。
+
+    每取到一条详情就立即调用 on_note(detail)，让它先下载完再取下一条，
+    不会等整批详情都取完才统一下载。
 
     Returns:
         tuple: (details, stats)
@@ -380,21 +386,11 @@ def fill_details(context, notes, options, on_progress=None, should_stop=None,
     """
     skip_ids = set(skip_ids or ())
     timeout_ms = max(2000, int(options.get('timeout_ms') or 30000))
-
     targets = list(notes)
-
-    def emit(message):
-        if verbose:
-            print('  ' + message)
-        if on_progress:
-            try:
-                on_progress({'stage': 'scrape', 'message': message})
-            except Exception:
-                pass
 
     details = []
     known = 0
-    for index, note in enumerate(targets, 1):
+    for note in targets:
         if should_stop and should_stop():
             break
 
@@ -404,7 +400,6 @@ def fill_details(context, notes, options, on_progress=None, should_stop=None,
         if str(note_id) in skip_ids:
             known += 1
             continue
-        emit('取详情 {}/{}…'.format(index, len(targets)))
         detail = open_detail(context, note, timeout_ms)
         if not detail:
             continue
@@ -415,13 +410,20 @@ def fill_details(context, notes, options, on_progress=None, should_stop=None,
             detail['note_id'] = note_id
         details.append(detail)
 
+        # 取到一条就交出一条：下载在回调内完成，返回后才取下一条详情
+        if on_note is not None:
+            try:
+                on_note(detail)
+            except Exception:
+                pass
+
     return details, {'found': len(targets), 'filled': len(details), 'known': known,
                      'skipped': len(targets) - len(details) - known}
 
 
 def fetch_user_notes(target, options=None, since_ts=None,
                      on_progress=None, should_stop=None, on_profile=None,
-                     known_ids=None, verbose=False):
+                     on_page=None, known_ids=None, verbose=False):
     """
     抓取某博主的主页笔记
 
@@ -433,6 +435,9 @@ def fetch_user_notes(target, options=None, since_ts=None,
         on_progress:  进度回调
         should_stop:  取消检查函数
         on_profile:   主页信息回调：拿到博主资料就立即上报一次（不等抓完）
+        on_page:      流式条目用 stream=True 逐条下载；页尾用 stream_end=True
+                      通知编排层统一写 ID
+        known_ids:    已下载的笔记 ID；命中的笔记连详情页都不打开
         verbose:      是否打印到控制台
 
     Returns:
@@ -443,7 +448,7 @@ def fetch_user_notes(target, options=None, since_ts=None,
 
     options = options or {}
     user_id, user_url = parse_user_id(target)
-    profile_dir = options.get('profile_dir') or settings.platform_profile_dir('xiaohongshu')
+    profile_dir = options.get('profile_dir') or config.platform_profile_dir('xiaohongshu')
     headless = bool(options.get('headless', True))
     max_scroll = max(1, int(options.get('max_scroll') or 200))
     idle_rounds = max(1, int(options.get('idle_rounds') or 4))
@@ -464,6 +469,9 @@ def fetch_user_notes(target, options=None, since_ts=None,
     page_index = 0
     stale_run = 0
     early_stop = False
+    page_batches = []          # [(批次序号, [note, ...])]：每批取完详情再回调下载
+    batch_index = 0
+    ready = {'login': False}   # 登录校验（含可能的 reload）完成前只入队，不下载
 
     def log(text):
         if verbose:
@@ -533,9 +541,59 @@ def fetch_user_notes(target, options=None, since_ts=None,
                 profile_interactions = interactions
         notify_profile()
 
+    def notify_page(items, index, stream=False, stream_end=False):
+        """把取到详情的笔记交给编排层下载；流模式页尾再统一记 ID
+
+        stream=True    只下载，本页成功 ID 由编排层暂存
+        stream_end=True 本页已处理完，编排层把暂存 ID 一次落盘
+        异常只在这里吞掉，绝不让它中断翻页；分层处理在编排层。
+        """
+        if not on_page:
+            return
+        if not items and not stream_end:
+            return
+        payload = {'index': index,
+                   'items': list(items),
+                   'nickname': (profile_basic.get('nickname') or '').strip(),
+                   'user_id': user_id,
+                   'user_url': user_url}
+        if stream:
+            payload['stream'] = True
+        if stream_end:
+            payload['stream_end'] = True
+        try:
+            on_page(payload)
+        except Exception:
+            pass
+
+    def flush_batches():
+        """把暂存的批次按批取详情：逐条下载，整批结束统一记一次 ID
+
+        context 是外层 with 里的浏览器上下文，调用时必然已就绪。
+        """
+        while page_batches:
+            if cancelled():
+                return
+            index, items = page_batches.pop(0)
+
+            def take(detail, batch=index):
+                """单条详情到手就交给编排层下载：本条的下载在回调内完成"""
+                notify_page([detail], batch, stream=True)
+
+            details, stats = fill_details(
+                context, items, options,
+                should_stop=should_stop,
+                skip_ids=known_ids,
+                on_note=take)
+            detail_notes.extend(details)
+            for key in detail_stats:
+                detail_stats[key] += stats.get(key, 0)
+            # 真实列表页结束：通知编排层把这一页暂存的成功 ID 一次落盘
+            notify_page([], index, stream_end=True)
+
     def drain():
-        """把已捕获的列表响应解析入队"""
-        nonlocal page_index
+        """把已捕获的列表响应解析入队；本页被接受的笔记作为一批交给下载"""
+        nonlocal page_index, batch_index
         while pending:
             response = pending.pop(0)
             payload = browser.response_json(response)
@@ -548,21 +606,25 @@ def fetch_user_notes(target, options=None, since_ts=None,
             state['has_more'] = data.get('has_more', state['has_more'])
             state['cursor'] = data.get('cursor', state['cursor'])
 
-            added = 0
+            accepted = []
             for note in raw_notes:
                 if isinstance(note, dict) and accept(note):
-                    added += 1
+                    accepted.append(note)
 
             page_index += 1
-            message = '第 {} 页：本页 {} 条，累计 {} 条，has_more={}'.format(
-                page_index, len(raw_notes), len(notes), data.get('has_more'))
-            log(message)
-            emit({'stage': 'scrape', 'pages': page_index,
-                  'count': len(notes), 'message': message})
+            if accepted:
+                batch_index += 1
+                page_batches.append((batch_index, accepted))
+            # 页级进度只更新界面计数（页数 / 累计条数），不再逐页打印
+            emit({'stage': 'scrape', 'pages': page_index, 'count': len(notes)})
 
             if payload.get('success') is False:
                 log('接口返回失败：code={} msg={}'.format(
                     payload.get('code'), payload.get('msg')))
+
+            # 登录已就绪：本批立即取详情并下载，取完再回主循环继续翻页
+            if ready['login'] and page_batches:
+                flush_batches()
 
     stop_reason = 'max_scroll'
     restricted = False
@@ -610,8 +672,11 @@ def fetch_user_notes(target, options=None, since_ts=None,
             if len(later) > len(first_page):
                 first_page = later
 
-            for note in first_page:
-                accept(note)
+            ssr_accepted = [note for note in first_page if accept(note)]
+            if ssr_accepted:
+                # 首屏同样按批处理：登录校验（含可能的 reload）完成后再取详情、下载
+                batch_index += 1
+                page_batches.append((batch_index, ssr_accepted))
             if first_page:
                 emit({'stage': 'scrape', 'pages': 0, 'count': len(notes),
                       'message': '首屏 {} 条，累计 {} 条'.format(len(first_page), len(notes))})
@@ -659,6 +724,10 @@ def fetch_user_notes(target, options=None, since_ts=None,
                     '未抓取到任何笔记：可能未登录、登录已失效、xsec_token 已过期，'
                     '或该主页没有公开笔记（请在浏览器窗口确认后重试）')
 
+            # 登录校验已完成：把暂存的批次（首屏 + 已抓到的分页）逐批取详情并下载
+            ready['login'] = True
+            flush_batches()
+
             # 滚动翻页
             last_total = len(notes)
             idle = 0
@@ -691,14 +760,9 @@ def fetch_user_notes(target, options=None, since_ts=None,
             else:
                 stop_reason = '达到 max_scroll 上限'
 
-            # 列表只用于发现条目，逐条取详情，下载一律用详情数据
-            if notes and not stopped:
-                detail_notes, detail_stats = fill_details(
-                    context, notes, options,
-                    on_progress=on_progress,
-                    should_stop=should_stop,
-                    skip_ids=known_ids,
-                    verbose=verbose)
+            # 列表只用于发现条目：剩余批次（滚动结束前入队的）也走同一路径
+            if not stopped:
+                flush_batches()
 
             # 资料接口最准；没有时退回详情作者，最后用页面标题
             if not profile_basic:

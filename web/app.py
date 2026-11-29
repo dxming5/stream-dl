@@ -21,7 +21,7 @@ from flask import Flask, Response, jsonify, request
 from markupsafe import escape
 
 import platforms  # noqa: F401  导入即注册平台
-from core import paths, registry, settings, store
+from core import paths, registry, config, store
 from core.pipeline import run as run_pipeline, run_following
 from core.task import Task
 from core.utils import make_dir
@@ -124,7 +124,7 @@ def _static_stamp(static_folder):
 def create_app():
     """构建 Flask 应用"""
     app = Flask(__name__,
-                static_folder=os.path.join(settings.BASE_DIR, 'static'),
+                static_folder=os.path.join(config.BASE_DIR, 'static'),
                 static_url_path='/static')
     try:
         app.json.ensure_ascii = False
@@ -142,7 +142,7 @@ def create_app():
         html = html.replace('/static/app.js', '/static/app.js?v=' + stamp)
         html = html.replace('/static/style.css', '/static/style.css?v=' + stamp)
         # 浏览器标签标题由配置注入（escape 防止配置里的标签被当 HTML 解析）
-        html = html.replace('{{SITE_TITLE}}', str(escape(settings.WEB_TITLE)))
+        html = html.replace('{{SITE_TITLE}}', str(escape(config.WEB_TITLE)))
         response = Response(html, mimetype='text/html')
         response.headers['Cache-Control'] = 'no-cache, must-revalidate'
         return response

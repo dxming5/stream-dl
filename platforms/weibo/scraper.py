@@ -24,7 +24,7 @@ import random
 import re
 import time
 
-from core import browser, settings
+from core import browser, config
 from core.utils import safe_name
 
 API = 'https://m.weibo.cn/api/container/getIndex'
@@ -240,7 +240,7 @@ def request_json(context, url, timeout_ms, retries=None):
     Returns:
         dict|None: 接口 JSON；已经没有更多内容时返回 None
     """
-    attempts = max(1, int(retries if retries is not None else settings.MAX_RETRY) + 1)
+    attempts = max(1, int(retries if retries is not None else config.MAX_RETRY) + 1)
     last_error = ''
 
     for attempt in range(attempts):
@@ -425,7 +425,7 @@ def ensure_login(page, profile_dir, options, on_progress=None,
 
 def fetch_user_posts(target, options=None, since_ts=None,
                      on_progress=None, should_stop=None, on_profile=None,
-                     verbose=False):
+                     on_page=None, verbose=False):
     """
     抓取某博主的微博列表（只收集带图片的原始 mblog 数据）
 
@@ -437,6 +437,7 @@ def fetch_user_posts(target, options=None, since_ts=None,
         on_progress:  进度回调
         should_stop:  取消检查函数
         on_profile:   主页信息回调：拿到博主资料就立即上报一次（不等抓完）
+        on_page:      每抓完一页回调一次，本页下载在回调内完成，返回后才翻下一页
         verbose:      是否打印到控制台
 
     Returns:
@@ -449,7 +450,7 @@ def fetch_user_posts(target, options=None, since_ts=None,
     uid = parse_uid(target)
     user_url = home_url(uid)
 
-    profile_dir = options.get('profile_dir') or settings.platform_profile_dir('weibo')
+    profile_dir = options.get('profile_dir') or config.platform_profile_dir('weibo')
     headless = bool(options.get('headless', True))
     timeout_ms = max(5000, int(options.get('timeout_ms') or 30000))
     channel = options.get('browser_channel')
@@ -499,6 +500,22 @@ def fetch_user_posts(target, options=None, since_ts=None,
                         'user_url': user_url,
                         'user_id': uid,
                         'follower_count': _int_value(profile.get('followers_count'))})
+        except Exception:
+            pass
+
+    def notify_page(items):
+        """每抓完一页就回调：本页的下载在回调内完成，返回后才翻下一页
+
+        异常只在这里吞掉，绝不让它中断翻页；分层处理在编排层。
+        """
+        if not on_page or not items:
+            return
+        try:
+            on_page({'index': page_index,
+                     'items': list(items),
+                     'nickname': (profile.get('screen_name') or '').strip(),
+                     'user_id': uid,
+                     'user_url': user_url})
         except Exception:
             pass
 
@@ -553,7 +570,7 @@ def fetch_user_posts(target, options=None, since_ts=None,
                 page_index += 1
                 try:
                     payload = request_json(context, _api_url(uid, since_id),
-                                           timeout_ms, settings.MAX_RETRY)
+                                           timeout_ms, config.MAX_RETRY)
                 except RuntimeError as error:
                     # 已经抓到的内容不因后面某页失败而丢弃；一页都没拿到才算失败
                     if not mblogs:
@@ -572,20 +589,18 @@ def fetch_user_posts(target, options=None, since_ts=None,
                         raise RuntimeError(
                             '微博接口返回「没有内容」且登录态已失效，'
                             '请重新登录后重试（登录态保存在 {}）'.format(profile_dir))
-                    message = '第 {} 页已无更多内容，抓取结束（累计 {} 条）'.format(
-                        page_index, len(mblogs))
-                    log(message)
+                    # 翻到底：只更新界面计数，收尾由 scrape_done 统一提示
                     emit({'stage': 'scrape', 'pages': page_index - 1,
-                          'count': len(mblogs), 'message': message})
+                          'count': len(mblogs)})
                     page_index -= 1
                     has_more = False
                     break
                 pages.append(payload)
                 data = payload.get('data') or {}
                 cards = data.get('cards') or []
+                page_items = []          # 本页通过时间与去重过滤的微博，页末交给编排层下载
 
                 # 仅处理卡片类型 9（微博），其余是分组、广告、推荐等
-                found = 0
                 for card in cards:
                     if not isinstance(card, dict):
                         continue
@@ -594,7 +609,6 @@ def fetch_user_posts(target, options=None, since_ts=None,
                     mblog = card.get('mblog') or {}
                     if not isinstance(mblog, dict):
                         continue
-                    found += 1
 
                     mblog_id = mblog_id_of(mblog)
                     if not mblog_id or mblog_id in seen_ids:
@@ -610,12 +624,11 @@ def fetch_user_posts(target, options=None, since_ts=None,
 
                     seen_ids.add(mblog_id)
                     mblogs.append(mblog)
+                    page_items.append(mblog)
 
-                message = '第 {} 页：本页 {} 条，累计 {} 条'.format(
-                    page_index, found, len(mblogs))
-                log(message)
+                # 页级进度只更新界面计数（页数 / 累计条数），不再逐页打印
                 emit({'stage': 'scrape', 'pages': page_index,
-                      'count': len(mblogs), 'message': message})
+                      'count': len(mblogs)})
 
                 # 首页后复核登录态：中途掉登录时接口只给残缺结果，
                 # 不能把它当成功继续翻页，否则就是「下载不全」
@@ -625,6 +638,9 @@ def fetch_user_posts(target, options=None, since_ts=None,
                         '微博登录态在抓取过程中失效（接口 data.login=false），'
                         '匿名访问只能拿到部分微博，已中止以免下载残缺数据；'
                         '请重新登录后重试（登录态保存在 {}）'.format(profile_dir))
+
+                # 登录态确认无误后再交出本页：避免把匿名态的残缺首页拿去下载
+                notify_page(page_items)
 
                 next_id = str(((data.get('cardlistInfo') or {}).get('since_id')) or '')
                 if not next_id or next_id == '0':

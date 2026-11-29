@@ -2,18 +2,19 @@
 """
 下载执行
 
-统一下载层：按篇接收地址、校验去重、拼文件名落盘、并发调度、进度统计都在这里，
+统一下载层：按篇接收地址、校验去重、拼文件名落盘、调度都在这里，
 平台只负责挑条目、算发布时间、把 (篇 ID, 时间, [地址]) 交给 fetch_all。
 
     fetch_media：把一个地址拉成本地文件——失败重试，失败时清掉半成品；
        先按响应头/文件头/URL 后缀定格式，再向 store 要「与最终文件同目录」
        的临时路径（视频 video/、图片 picture/），完成时改名为最终文件
        （本层不拼任何目录）；
-    fetch_all：按篇校验 done_ids（整篇跳过并计入进度），展开地址并发拉取，
+    fetch_all：按篇校验 done_ids（整篇跳过），展开地址逐个/并发拉取，
        结果按完成顺序回传，落盘后处理（如 HEIC 转 JPG）在下载线程里执行，
        并按篇聚合记 ID（一篇全成功才记，满一批落盘一次）。
 
-ID 记录由这里按篇聚合后统一写入；每个地址开始下载时的日志也由这里统一输出。
+ID 记录由这里按篇聚合后统一写入；下载过程不打页级汇总、不上报进度，
+只由 fetch_media 在每个地址拿到响应头后回调一次「正在下载 {文件名}」。
 """
 
 import os
@@ -25,7 +26,7 @@ from datetime import datetime
 from urllib import request
 from urllib.parse import urlparse
 
-from core import settings, store
+from core import config, store
 
 # ---------------- 扩展名 ----------------
 
@@ -149,7 +150,7 @@ def ext_from_url(url):
 # ---------------- 单文件下载 ----------------
 
 def _build_opener(headers):
-    opener = request.build_opener(request.HTTPSHandler(context=settings.SSL_CONTEXT))
+    opener = request.build_opener(request.HTTPSHandler(context=config.SSL_CONTEXT))
     if headers:
         opener.addheaders = list(headers.items())
     return opener
@@ -170,17 +171,17 @@ def fetch_media(url, create_time, index, headers, log=None):
     先按响应头 → 文件头 → URL 后缀判断格式，据此确定「这是视频还是图片」，
     再向 store 要临时路径与最终路径：视频进 video/、图片进 picture/，临时文件
     与最终文件同目录，完成时只是一次改名。本层不拼任何目录，也不接收路径参数。
-    log 可选，拿到响应头后打印「正在下载」日志。
+    log 可选：格式与文件名都已确定时调用一次 log(message)，重试不重复打印。
 
     Returns:
         tuple: (是否成功, 最终路径（失败时为临时路径）, 错误信息)
     """
     target = ''
     logged = False
-    for attempt in range(settings.MAX_RETRY + 1):
+    for attempt in range(config.MAX_RETRY + 1):
         try:
             opener = _build_opener(headers)
-            with opener.open(url, timeout=settings.DOWNLOAD_TIMEOUT) as response:
+            with opener.open(url, timeout=config.DOWNLOAD_TIMEOUT) as response:
                 content_type = response.headers.get_content_type() or ''
                 head = response.read(HEAD_SIZE)
                 ext = (ext_from_content_type(content_type)
@@ -194,7 +195,7 @@ def fetch_media(url, create_time, index, headers, log=None):
                 if log and not logged:
                     logged = True
                     try:
-                        log('正在下载 {}'.format(os.path.basename(final)))
+                        log('下载 {}'.format(os.path.basename(final)))
                     except Exception:
                         pass
                 with open(target, 'wb') as handle:
@@ -208,7 +209,7 @@ def fetch_media(url, create_time, index, headers, log=None):
             return True, final, ''
         except Exception as error:
             _cleanup(target)
-            if attempt >= settings.MAX_RETRY:
+            if attempt >= config.MAX_RETRY:
                 return False, target, '超过最大重试次数，最后异常：{}'.format(error)
             time.sleep(random.uniform(0.5, 1.5))
     return False, target, '下载失败'
@@ -243,10 +244,10 @@ def _fetch_one(item_id, url, create_time, index, headers,
 
 
 def fetch_all(jobs, headers=None, workers=1, should_stop=None,
-              finish=None, log=None, done_ids=None, on_done=None,
+              finish=None, log=None, done_ids=None,
               record_ids=None, on_article_done=None, flush_batch=20):
     """
-    按篇接收地址，统一校验去重、命名落盘、并发下载，边完成边回传
+    按篇接收地址，统一校验去重、命名落盘、下载，边完成边回传
 
     落盘路径由 store 的当前任务目标现算（编排层已 activate），本函数不接收
     博主对象，也不接收任何目录或路径参数。
@@ -259,8 +260,8 @@ def fetch_all(jobs, headers=None, workers=1, should_stop=None,
         should_stop: 取消回调；命中时排队中的任务直接失败返回，不再发请求
         finish:      可选，落盘后的处理函数 finish(path) -> path，在下载线程内执行
         log:         可选，每个地址开始下载前的日志回调 log(message)
-        done_ids:    可选，已下载的篇 ID 集合；命中的篇直接排除，不计入进度
-        on_done:     可选，每个地址完成后的进度回调 on_done(done, total)
+        done_ids:    可选，已下载的篇 ID 集合；命中的篇直接排除（跨批共用同一个
+                     集合才能跨页去重，传空集合也照常往里写）
         record_ids:  可选，记 ID 回调 record_ids(ids)；一篇全部地址都成功后把
                      该篇 ID 攒进缓冲，满 flush_batch 条或结束时批量调用一次
         on_article_done: 可选，一篇聚合完成后的回调
@@ -270,36 +271,21 @@ def fetch_all(jobs, headers=None, workers=1, should_stop=None,
     Yields:
         tuple: (id, url, target, 是否成功, 最终路径, 错误信息)，按地址回传
 
-    进度按本批实际要下载的地址数统计：已下载的篇由 done_ids 排除、不计入
-    total，进度从 0 开始；每个地址完成即回调一次 on_done，无日志内容，只
-    驱动界面进度。ID 记录由本层按篇聚合：一篇的全部地址都成功才记 ID，由
-    record_ids 批量落盘；调用方不再自己维护聚合与落盘。调用方提前 break 时
-    排队中的任务会被取消，正在下载的任务等其自然结束，已成功篇的 ID 由
-    finally 兜底写出。
+    本层不打印日志、不上报进度。ID 记录由本层按篇聚合：一篇的全部地址都
+    成功才记 ID，由 record_ids 批量落盘；调用方提前 break 时，正在下载的
+    任务等其自然结束，已成功篇的 ID 由 finally 兜底写出。
     """
     jobs = list(jobs)
-    done_ids = done_ids or set()
+    if done_ids is None:
+        done_ids = set()
 
-    # 展开：(id, time, [url]) → 每个地址一个任务；已下载的篇直接排除，不计入进度
-    # 同时按发布时间做撞名提示：同一时间前缀被不同篇占用时会被覆盖
+    # 展开：(id, time, [url]) → 每个地址一个任务；已下载的篇直接排除
     tasks = []          # (id, url, create_time, index)
-    written = {}        # 时间前缀 -> 篇 ID
     for item_id, create_time, urls in jobs:
         if item_id in done_ids:
             continue
-        owner = written.get(create_time)
-        if owner and owner != item_id and log:
-            try:
-                log('文件名冲突：{} 已属于 {}，本次将被 {} 覆盖'.format(
-                    create_time, owner, item_id))
-            except Exception:
-                pass
-        written[create_time] = item_id
         for index, url in enumerate(urls):
             tasks.append((item_id, url, create_time, index))
-
-    total = len(tasks)
-    done = 0
 
     # 按篇聚合：一篇的全部地址都成功才记 ID，满 flush_batch 条落盘一次
     remaining = {}       # 篇 ID -> 剩余地址数
@@ -307,6 +293,22 @@ def fetch_all(jobs, headers=None, workers=1, should_stop=None,
     last_file = {}       # 篇 ID -> 最后一个成功落盘的文件名
     create_time_of = {}  # 篇 ID -> 发布时间（命名前缀）
     new_ids = []         # 待落盘的 ID 缓冲
+
+    def wait_after_article():
+        """一篇完成后到下一篇之间的随机等待；取消会提前结束等待"""
+        if config.WAIT_MAX <= 0:
+            return
+        interval = random.uniform(config.WAIT_MIN, config.WAIT_MAX)
+        if interval <= 0:
+            return
+        deadline = time.monotonic() + interval
+        while True:
+            if should_stop and should_stop():
+                return
+            remain = deadline - time.monotonic()
+            if remain <= 0:
+                return
+            time.sleep(min(0.2, remain))
 
     for item_id, _url, create_time, _index in tasks:
         remaining[item_id] = remaining.get(item_id, 0) + 1
@@ -319,15 +321,6 @@ def fetch_all(jobs, headers=None, workers=1, should_stop=None,
         if record_ids:
             record_ids(list(new_ids))
         del new_ids[:]
-
-    def settle():
-        nonlocal done
-        done += 1
-        if on_done:
-            try:
-                on_done(done, total)
-            except Exception:
-                pass
 
     def aggregate(result):
         """单个地址完成后更新聚合；该篇全部完成时记 ID 并回调"""
@@ -350,13 +343,8 @@ def fetch_all(jobs, headers=None, workers=1, should_stop=None,
                                     last_file.get(item_id, ''))
                 except Exception:
                     pass
+            wait_after_article()
         return result
-
-    if on_done:
-        try:
-            on_done(done, total)
-        except Exception:
-            pass
 
     if not tasks:
         return
@@ -374,7 +362,6 @@ def fetch_all(jobs, headers=None, workers=1, should_stop=None,
         try:
             for task in tasks:
                 result = run(task)
-                settle()
                 aggregate(result)
                 yield result
         finally:
@@ -393,7 +380,6 @@ def fetch_all(jobs, headers=None, workers=1, should_stop=None,
                     except Exception as exc:
                         result = (item_id, url, '', False, '',
                                   '下载线程异常：{}'.format(exc))
-                    settle()
                     aggregate(result)
                     yield result
             finally:

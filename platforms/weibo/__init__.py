@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""微博平台实现：抓取 + 下载组装"""
+"""微博平台实现：抓取 + 单篇提取"""
 
-from core import settings
+from core import config
 from platforms.base import Platform
 from platforms.weibo import assemble, scraper
 
@@ -31,7 +31,7 @@ class WeiboPlatform(Platform):
     # ---------------- 抓取 ----------------
 
     def scrape(self, target, options, on_progress=None, should_stop=None,
-               on_profile=None):
+               on_profile=None, on_page=None):
         return scraper.fetch_user_posts(
             target,
             options=options,
@@ -39,24 +39,22 @@ class WeiboPlatform(Platform):
             on_progress=on_progress,
             should_stop=should_stop,
             on_profile=on_profile,
+            on_page=on_page,
             verbose=False,
         )
 
-    # ---------------- 下载组装 ----------------
+    # ---------------- 逐页挑条目、逐篇取址 ----------------
 
-    def assemble(self, result, on_progress=None, should_stop=None,
-                 media_label=''):
-        return assemble.run(
-            result,
-            on_progress=on_progress,
-            should_stop=should_stop,
-            media_label=media_label or self.media_label,
-        )
+    def collect_page(self, page, media_label=''):
+        return assemble.collect_page(page, media_label or self.media_label)
+
+    def build_job(self, entry, media_label=''):
+        return assemble.build_job(entry, media_label or self.media_label)
 
     def headers(self):
         return assemble.headers()
 
     def options(self):
         if self._options is None:
-            self._options = settings.platform_settings(self.key)
+            self._options = config.platform_settings(self.key)
         return dict(self._options)

@@ -14,7 +14,7 @@ import json
 import re
 import time
 
-from core import browser, settings
+from core import browser, config
 
 API_MARK = '/aweme/v1/web/aweme/post/'
 
@@ -202,7 +202,7 @@ def parse_sec_user_id(raw):
 
 def fetch_user_awemes(sec_user_id, options=None, since_ts=None,
                       on_progress=None, should_stop=None, on_profile=None,
-                      verbose=False):
+                      on_page=None, verbose=False):
     """
     抓取某博主的主页作品
 
@@ -214,6 +214,7 @@ def fetch_user_awemes(sec_user_id, options=None, since_ts=None,
         on_progress:  进度回调
         should_stop:  取消检查函数，返回 True 时尽快结束（保留已抓部分）
         on_profile:   主页信息回调：拿到博主资料就立即上报一次（不等抓完）
+        on_page:      每解析完一页回调一次，本页下载在回调内完成，返回后才继续翻页
         verbose:      是否打印到控制台
 
     Returns:
@@ -222,7 +223,7 @@ def fetch_user_awemes(sec_user_id, options=None, since_ts=None,
     from playwright.sync_api import sync_playwright
 
     options = options or {}
-    profile_dir = options.get('profile_dir') or settings.platform_profile_dir('douyin')
+    profile_dir = options.get('profile_dir') or config.platform_profile_dir('douyin')
     headless = bool(options.get('headless', True))
     max_scroll = max(1, int(options.get('max_scroll') or 400))
     idle_rounds = max(1, int(options.get('idle_rounds') or 8))
@@ -277,6 +278,22 @@ def fetch_user_awemes(sec_user_id, options=None, since_ts=None,
                         'user_url': user_url,
                         'user_id': sec_user_id,
                         'follower_count': _follower_count(author)})
+        except Exception:
+            pass
+
+    def notify_page(items):
+        """每解析完一页就回调：本页的下载在回调内完成，返回后才继续翻页
+
+        异常只在这里吞掉，绝不让它中断翻页；分层处理在编排层。
+        """
+        if not on_page:
+            return
+        try:
+            on_page({'index': page_index,
+                     'items': list(items),
+                     'nickname': (author.get('nickname') or '').strip(),
+                     'user_id': sec_user_id,
+                     'user_url': user_url})
         except Exception:
             pass
 
@@ -368,11 +385,11 @@ def fetch_user_awemes(sec_user_id, options=None, since_ts=None,
             page_index += 1
             last_page = payload
 
-            message = '第 {} 页：本页 {} 条，累计 {} 条，has_more={}'.format(
-                page_index, len(raw_list), len(awemes), payload.get('has_more'))
-            log(message)
-            emit({'stage': 'scrape', 'pages': page_index,
-                  'count': len(awemes), 'message': message})
+            # 页级进度只更新界面计数（页数 / 累计条数），不再逐页打印
+            emit({'stage': 'scrape', 'pages': page_index, 'count': len(awemes)})
+
+            # 本页立即交给编排层逐篇下载：下载完成后才回到翻页循环
+            notify_page(kept)
 
     def page_loading():
         """列表是否还在加载（骨架屏 / 转圈）"""
@@ -663,7 +680,7 @@ def fetch_following(options=None, on_progress=None, should_stop=None, verbose=Fa
     from playwright.sync_api import sync_playwright
 
     options = options or {}
-    profile_dir = options.get('profile_dir') or settings.platform_profile_dir('douyin')
+    profile_dir = options.get('profile_dir') or config.platform_profile_dir('douyin')
     headless = bool(options.get('headless', True))
     max_scroll = max(1, int(options.get('following_max_scroll') or 200))
     limit = max(0, int(options.get('following_limit') or 0))

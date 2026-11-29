@@ -2,8 +2,8 @@
 """
 任务模块
 
-任务状态、进度、日志、取消都在这里收口，前端只轮询快照。
-所有阶段的事件结构保持一致，前端不需要区分来自抓取还是下载。
+任务状态、日志、失败清单、取消都在这里收口，前端只轮询快照。
+不再有下载进度：流水线不报 done/total，界面也不画进度条。
 """
 
 import collections
@@ -17,7 +17,7 @@ LOG_LIMIT = 300
 
 
 class Task(object):
-    """单个任务的进度与日志容器（线程安全）"""
+    """单个任务的日志与状态容器（线程安全）"""
 
     def __init__(self, target='', platform_key='', platform_label='', mode='scrape'):
         self.id = uuid.uuid4().hex
@@ -25,18 +25,11 @@ class Task(object):
         self.platform_label = platform_label
         self.blogger = target
         self.mode = mode
-        # scrape / download / following，前端据此显示阶段与文案
+        # scrape / following，前端据此显示阶段
         self.phase = 'scrape'
         self.status = 'running'        # running / done / cancelled / error
-        self.percent = 0
-        self.done = 0
-        self.total = 0
-        self.current = ''
-        self.video_total = 0
-        self.picture_total = 0
         self.scrape_pages = 0
         self.scrape_count = 0
-        self.unknown_types = {}
         self.following = []            # 关注列表结果（结束时一次性写入）
         self.following_count = 0
         # 日志只保留尾部（限制快照体积），累计写入条数单独记，前端据此增量取用
@@ -69,6 +62,11 @@ class Task(object):
             self.following = list(users or [])
             self.following_count = len(self.following)
 
+    def set_failures(self, failures):
+        """失败清单：流水线结束时一次性写入，前端据此渲染「下载失败」列表"""
+        with self._lock:
+            self.failures = list(failures or [])
+
     def _log(self, message):
         """写一条日志（调用方必须已持有锁）
 
@@ -79,14 +77,9 @@ class Task(object):
         self.log_total += 1
 
     def push(self, event):
-        """接收抓取或下载的进度回调"""
+        """接收抓取阶段的进度 / 提示事件"""
         stage = event.get('stage')
         with self._lock:
-            self.done = event.get('done', self.done)
-            self.total = event.get('total', self.total)
-            # 百分比在界面层换算：下载侧只提供已处理条数与总条数
-            if self.total:
-                self.percent = int(self.done / self.total * 100)
             if stage == 'scrape':
                 self.phase = 'scrape'
                 self.scrape_pages = event.get('pages', self.scrape_pages)
@@ -105,40 +98,10 @@ class Task(object):
                 message = (event.get('message') or '').strip()
                 if message and (not self.logs or self.logs[-1] != message):
                     self._log('关注列表：{}'.format(message))
-            elif stage == 'start':
-                self.video_total = event.get('video_total', 0)
-                self.picture_total = event.get('picture_total', 0)
-                self._log('开始下载 {} <{}>'.format(
-                    self.platform_label, self.blogger))
             elif stage == 'notice':
                 message = (event.get('message') or '').strip()
                 if message:
                     self._log(message)
-            elif stage == 'item':
-                reason = event.get('reason')
-                if reason == 'no_time':
-                    self._log('    跳过：缺少发布时间（aweme_id={}）'.format(
-                        event.get('aweme_id')))
-                elif reason == 'no_media':
-                    self._log('    跳过：没有可下载的媒体地址（aweme_id={}）'.format(
-                        event.get('aweme_id')))
-                elif not event.get('ok'):
-                    self._log('    失败：{}'.format(event.get('file', '')))
-            elif stage == 'finished':
-                self.failures = event.get('failures') or []
-                self.unknown_types = event.get('unknown_types') or {}
-                self.status = 'cancelled' if event.get('stopped') else 'done'
-                self.current = ''
-                self._log('任务结束，共处理 {}/{} 个文件，失败 {} 个'.format(
-                    self.done, self.total, len(self.failures)))
-                if self.unknown_types:
-                    self._log('跳过未知 aweme_type：{}'.format(
-                        ', '.join('{}={}'.format(key, value)
-                                  for key, value in self.unknown_types.items())))
-                # 下载结束的收尾提示：取消时不打印，避免与「已取消」混淆
-                if not event.get('stopped'):
-                    self._log('下载 {} {} 完成'.format(
-                        self.platform_label or self.platform_key, self.blogger))
 
     def mark(self, status, message=''):
         with self._lock:
@@ -177,13 +140,6 @@ class Task(object):
                 'scrape_pages': self.scrape_pages,
                 'scrape_count': self.scrape_count,
                 'status': self.status,
-                'percent': self.percent,
-                'done': self.done,
-                'total': self.total,
-                'current': self.current,
-                'video_total': self.video_total,
-                'picture_total': self.picture_total,
-                'unknown_types': dict(self.unknown_types),
                 'following': list(self.following),
                 'following_count': self.following_count,
                 'logs': logs,

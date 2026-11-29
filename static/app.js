@@ -409,19 +409,7 @@
   }
 
   function renderTask(task) {
-    var scraping = task.phase === 'scrape' && task.status === 'running';
-    var following = task.phase === 'following' && task.status === 'running';
-    /* 进度条只表示下载进度：抓取阶段没有可靠总量，条保持不动 */
-    var percent = (scraping || following) ? 0 : (task.percent || 0);
-    $('bar').style.width = percent + '%';
-
-    /* 条上文字只表示下载进度，抓取与关注列表阶段不另报人数 */
-    $('progressValue').textContent =
-      percent + '%（' + (task.done || 0) + '/' + (task.total || 0) + '）';
-
-    /* 下载阶段在百分比前带上博主名：抓取阶段这里还是链接里的 uid，不显示 */
-    $('progressName').textContent =
-      (!scraping && !following && task.blogger) ? task.blogger + ' ·' : '';
+    /* 任务不报下载进度：界面只更新日志、失败清单与按钮状态 */
 
     /* 抓取转入下载时刷新博主列表，让本次新出现的博主立刻显示出来 */
     if (!state.batch && state.lastPhase && state.lastPhase !== task.phase) {

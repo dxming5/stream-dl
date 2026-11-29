@@ -28,7 +28,7 @@
 
 import os
 
-from core import settings
+from core import config
 from core.utils import make_dir, safe_name
 
 
@@ -46,7 +46,7 @@ PART_EXT = 'part'                    # 下载中的临时文件后缀
 
 def download_root():
     """当前生效的下载根目录（不存在时创建）"""
-    root = settings.CONFIGURED_DOWNLOAD_DIR
+    root = config.CONFIGURED_DOWNLOAD_DIR
     make_dir(root)
     return os.path.abspath(root)
 

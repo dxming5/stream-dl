@@ -11,13 +11,13 @@ import socket
 import threading
 import webbrowser
 
-from core import settings
+from core import config
 from core.utils import configure_encoding
 
 
 def find_free_port(host, start, span=None):
     """在 [start, start+span) 区间内寻找可用端口"""
-    span = span or settings.PORT_RANGE
+    span = span or config.PORT_RANGE
     for offset in range(span):
         port = start + offset
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
@@ -41,14 +41,14 @@ def main():
         raise SystemExit('缺少 Flask 依赖，请先执行：pip install -r requirements.txt')
 
     app = create_app()
-    port = find_free_port(settings.HOST, settings.PORT)
-    url = 'http://{}:{}'.format(settings.HOST, port)
+    port = find_free_port(config.HOST, config.PORT)
+    url = 'http://{}:{}'.format(config.HOST, port)
 
-    print('  下载目录：{}'.format(settings.CONFIGURED_DOWNLOAD_DIR))
+    print('  下载目录：{}'.format(config.CONFIGURED_DOWNLOAD_DIR))
     print('  Web 地址：{}  （Ctrl+C 退出）'.format(url))
 
     threading.Timer(1.0, lambda: webbrowser.open(url)).start()
-    app.run(host=settings.HOST, port=port, threaded=True, debug=False, use_reloader=False)
+    app.run(host=config.HOST, port=port, threaded=True, debug=False, use_reloader=False)
 
 
 if __name__ == '__main__':
