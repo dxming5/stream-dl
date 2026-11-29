@@ -316,6 +316,16 @@ textarea {
   padding: 6px 26px 6px 10px;
 }
 
+/* 博主管理卡片头部的搜索框：与下拉框同高，并覆盖 .row > input 的宽高约束 */
+#bloggerSearch.search-sm {
+  flex: 1 1 120px;
+  width: auto;
+  min-width: 96px;
+  max-width: 170px;
+  font-size: 12px;
+  padding: 6px 10px;
+}
+
 /* ---------- 文本 ---------- */
 
 .hint {

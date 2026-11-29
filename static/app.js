@@ -21,6 +21,7 @@
     platforms: [],          /* [{key, label}]，来自 /api/status，新增平台自动出现 */
     downloadMode: 'link',   /* link / following：两种下载方式同级切换 */
     platformFilter: '',     /* 博主列表的平台筛选，空表示全部 */
+    bloggerKeyword: '',     /* 博主列表的昵称关键词，空表示不筛选 */
     bloggers: [],           /* 最近一次拉到的分组数据，批量更新时用 */
     /* 关注列表：users 为清单，queued 记录已入队的链接，picked 为当前勾选数 */
     following: null,
@@ -628,25 +629,52 @@
   /* ---------------- 博主管理 ---------------- */
 
   async function loadBloggers() {
-    var box = $('bloggers');
     try {
       var data = await api('/api/bloggers');
       state.bloggers = data.groups || [];
-      var groups = state.bloggers;
-      var filter = state.platformFilter;
-      if (filter) {
-        groups = groups.filter(function (group) { return group.platform === filter; });
+      renderBloggers();
+    } catch (error) {
+      toast(error.message, true);
+    }
+  }
+
+  /* 平台筛选 ∩ 昵称关键词：返回浅拷贝，不改动 state.bloggers（批量更新仍用原始数据） */
+  function filteredBloggerGroups() {
+    var keyword = state.bloggerKeyword.trim().toLowerCase();
+    var groups = [];
+    state.bloggers.forEach(function (group) {
+      if (state.platformFilter && group.platform !== state.platformFilter) return;
+      var items = group.items;
+      if (keyword) {
+        items = items.filter(function (item) {
+          return (item.label || '').toLowerCase().indexOf(keyword) !== -1;
+        });
+        if (!items.length) return;
       }
-      box.innerHTML = '';
-      if (!groups.length) {
-        var empty = document.createElement('p');
-        empty.className = 'empty';
-        empty.textContent = filter
+      groups.push({ platform: group.platform, label: group.label, items: items });
+    });
+    return groups;
+  }
+
+  function renderBloggers() {
+    var box = $('bloggers');
+    var groups = filteredBloggerGroups();
+    var keyword = state.bloggerKeyword.trim();
+    box.innerHTML = '';
+    if (!groups.length) {
+      var empty = document.createElement('p');
+      empty.className = 'empty';
+      if (keyword) {
+        empty.textContent = state.platformFilter
+          ? '该平台没有昵称匹配「' + keyword + '」的博主。'
+          : '没有昵称匹配「' + keyword + '」的博主。';
+      } else {
+        empty.textContent = state.platformFilter
           ? '该平台暂无博主，先导入数据并下载一次。'
           : '暂无博主，先导入数据并下载一次。';
-        box.appendChild(empty);
-        return;
       }
+      box.appendChild(empty);
+    } else {
       groups.forEach(function (group) {
         var head = document.createElement('div');
         head.className = 'blogger-group';
@@ -656,9 +684,22 @@
           box.appendChild(renderBloggerRow(group.platform, group.label, item));
         });
       });
-    } catch (error) {
-      toast(error.message, true);
     }
+    /* 当前预览的博主被筛掉时收起预览，避免列表与预览对不上 */
+    if (state.galleryName &&
+        !isBloggerVisible(groups, state.galleryPlatform, state.galleryName)) {
+      hideGallery();
+    }
+  }
+
+  function isBloggerVisible(groups, platform, name) {
+    for (var i = 0; i < groups.length; i++) {
+      if (groups[i].platform !== platform) continue;
+      for (var j = 0; j < groups[i].items.length; j++) {
+        if (groups[i].items[j].name === name) return true;
+      }
+    }
+    return false;
   }
 
   function renderBloggerRow(platform, label, item) {
@@ -1461,12 +1502,11 @@
     $('refreshBtn').addEventListener('click', refreshBloggers);
     $('platformFilter').addEventListener('change', function (event) {
       state.platformFilter = event.target.value;
-      /* 预览中的博主被筛掉时收起预览，避免列表与预览对不上 */
-      if (state.galleryPlatform && state.platformFilter &&
-          state.galleryPlatform !== state.platformFilter) {
-        hideGallery();
-      }
-      loadBloggers();
+      renderBloggers();
+    });
+    $('bloggerSearch').addEventListener('input', function (event) {
+      state.bloggerKeyword = event.target.value;
+      renderBloggers();
     });
     $('galleryRefresh').addEventListener('click', refreshGallery);
     $('galleryTabs').addEventListener('click', function (event) {
