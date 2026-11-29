@@ -120,6 +120,8 @@ main {
   display: flex;
   align-items: center;
   gap: 9px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 /* 预览卡头部中间：图片/视频切换 + 紧邻其右的刷新 */
