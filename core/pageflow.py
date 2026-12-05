@@ -175,10 +175,6 @@ class PageFlow(object):
 
     def _download(self, index, jobs, stream=False):
         """本页下载：篇内地址与篇与篇都串行
-
-        普通页由 fetch_all 在页末直接写 ID；流式页先攒到本页缓冲，
-        收到 stream_end 再由 _flush_stream_ids 统一写一次。
-        日志只由下载层逐地址输出「正在下载 {文件名}」；成功 / 失败按链接计数。
         """
         if stream:
             buffer = self._stream_ids.setdefault(index, [])

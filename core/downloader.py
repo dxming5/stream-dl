@@ -14,7 +14,7 @@
        并按篇聚合记 ID（一篇全成功才记，满一批落盘一次）。
 
 ID 记录由这里按篇聚合后统一写入；下载过程不打页级汇总、不上报进度，
-只由 fetch_media 在每个地址拿到响应头后回调一次「正在下载 {文件名}」。
+只由 fetch_media 在每个地址拿到响应头后回调一次「下载 {博主名} - {文件名}」。
 """
 
 import os
@@ -171,7 +171,8 @@ def fetch_media(url, create_time, index, headers, log=None):
     先按响应头 → 文件头 → URL 后缀判断格式，据此确定「这是视频还是图片」，
     再向 store 要临时路径与最终路径：视频进 video/、图片进 picture/，临时文件
     与最终文件同目录，完成时只是一次改名。本层不拼任何目录，也不接收路径参数。
-    log 可选：格式与文件名都已确定时调用一次 log(message)，重试不重复打印。
+    log 可选：格式与文件名都已确定时调用一次 log(message)，带上当前博主昵称；
+    重试不重复打印。
 
     Returns:
         tuple: (是否成功, 最终路径（失败时为临时路径）, 错误信息)
@@ -195,7 +196,9 @@ def fetch_media(url, create_time, index, headers, log=None):
                 if log and not logged:
                     logged = True
                     try:
-                        log('下载 {}'.format(os.path.basename(final)))
+                        who = store.current()
+                        prefix = (who.nickname + ' - ') if who else ''
+                        log('下载 <{}> {}'.format(prefix, os.path.basename(final)))
                     except Exception:
                         pass
                 with open(target, 'wb') as handle:
