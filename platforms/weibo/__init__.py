@@ -10,6 +10,7 @@ class WeiboPlatform(Platform):
     key = 'weibo'
     label = '微博'
     media_label = '微博作品'
+    supports_following = True
 
     def __init__(self):
         self._options = None
@@ -40,6 +41,17 @@ class WeiboPlatform(Platform):
             should_stop=should_stop,
             on_profile=on_profile,
             on_page=on_page,
+            verbose=False,
+        )
+
+    # ---------------- 关注列表 ----------------
+
+    def following(self, options, on_progress=None, should_stop=None):
+        """抓当前登录账号的关注列表（只出链接，不下载）"""
+        return scraper.fetch_following(
+            options=options,
+            on_progress=on_progress,
+            should_stop=should_stop,
             verbose=False,
         )
 

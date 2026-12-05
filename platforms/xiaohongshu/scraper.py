@@ -28,6 +28,9 @@ LIST_MARK = '/api/sns/web/v1/user_posted'   # 主页笔记列表
 FEED_MARK = '/api/sns/web/v1/feed'          # 笔记详情
 USER_INFO_MARK = '/api/sns/web/v1/user/otherinfo'   # 用户资料
 
+API_MARK = '/api/sns/web/'                  # 业务接口前缀
+FOLLOWING_HINT = 'follow'                   # 关注列表接口路径含 follow（只作优先与归因用）
+
 LOGIN_COOKIE_NAMES = ('web_session',)
 LOGIN_MODAL_SELECTOR = ('.login-container, .login-modal, .login-btn,'
                         ' #login-btn, .sign-in')
@@ -43,6 +46,24 @@ LIST_SELECTORS = (
 
 # 抓取范围早停阈值：连续这么多条笔记都早于截止时间就停止翻页
 DEFAULT_STALE_LIMIT = 12
+
+# ---------------- 关注列表 ----------------
+
+# 小红书没有独立的关注页：只能从「自己的主页 → 点开关注列表」进入
+EXPLORE_URL = 'https://www.xiaohongshu.com/explore'
+PROFILE_URL = 'https://www.xiaohongshu.com/user/profile/{uid}'
+
+# 关注弹窗的滚动容器随版本变化，探测不到时 scroll_step 会退化为窗口滚动
+FOLLOWING_SELECTORS = (
+    '.user-list',
+    '.follow-list',
+    '[class*="user-list"]',
+    '[class*="follow"][class*="list"]',
+    '[role="dialog"]',
+)
+
+# 响应里代表「用户数组」的字段名；接口路径会变，字段结构相对稳定
+FOLLOWING_LIST_KEYS = ('users', 'followings', 'user_list', 'follow_list', 'follows')
 
 # 等详情接口响应的上限；响应一到就返回，不靠固定间隔轮询
 DETAIL_WAIT_MS = 3000
@@ -128,6 +149,189 @@ USER_STATE_JS = """
   }
   return JSON.stringify({basic: basic, interactions: interactions});
 }
+"""
+
+# 本人账号：explore 页登录后把当前用户写进页面状态（userInfo / user）
+ME_STATE_JS = """
+() => {
+  const state = window.__INITIAL_STATE__ || {};
+  const unwrap = (value) => (
+    value && typeof value === 'object' && value.__v_isRef ? value._value : value);
+  const root = unwrap(state.user) || {};
+  const pick = (node) => {
+    if (!node || typeof node !== 'object' || Array.isArray(node)) return null;
+    const id = String(node.userId || node.user_id || node.id || '');
+    if (!/^[0-9a-f]{24}$/i.test(id)) return null;
+    return {id: id, name: (node.nickname || node.nickName || node.name || '')};
+  };
+  for (const key of ['userInfo', 'loggedInUser', 'user']) {
+    const found = pick(unwrap(root[key]));
+    if (found) return JSON.stringify(found);
+  }
+  // 结构随版本变化：递归找一个「24 位十六进制 ID」的对象兜底
+  const seen = new Set();
+  const walk = (node, depth) => {
+    if (!node || typeof node !== 'object' || depth > 6 || seen.has(node)) return null;
+    seen.add(node);
+    const current = unwrap(node);
+    if (!current || typeof current !== 'object') return null;
+    if (!Array.isArray(current)) {
+      const found = pick(current);
+      if (found) return found;
+    }
+    for (const key of Object.keys(current)) {
+      const found = walk(unwrap(current[key]), depth + 1);
+      if (found) return found;
+    }
+    return null;
+  };
+  const found = walk(root, 0);
+  return found ? JSON.stringify(found) : '';
+}
+"""
+
+# 本人主页链接：登录后左侧导航的「我」直接指向 /user/profile/<uid>
+ME_LINK_JS = """
+() => {
+  const out = [];
+  document.querySelectorAll('a[href*="/user/profile/"]').forEach((node) => {
+    const match = (node.getAttribute('href') || '').match(/\\/user\\/profile\\/([0-9a-zA-Z]+)/);
+    if (!match) return;
+    const uid = match[1];
+    if (uid && uid !== 'me' && out.indexOf(uid) < 0) out.push(uid);
+  });
+  return out;
+}
+"""
+
+# 点开前的链接快照：之后全页扫描只采信新增的主页链接
+SNAPSHOT_JS = """
+() => {
+  const out = [];
+  document.querySelectorAll('a[href*="/user/profile/"]').forEach((node) => {
+    const match = (node.getAttribute('href') || '').match(/\\/user\\/profile\\/([0-9a-zA-Z]+)/);
+    if (match && match[1] && match[1] !== 'me') out.push(match[1]);
+  });
+  return out;
+}
+"""
+
+# 「关注 N」入口候选：返回文本、数字、点击坐标与链接，交给 Python 端逐个尝试
+# （小红书监听的是真实指针事件，单纯 el.click() 往往打不开列表）
+ACTIVATE_FOLLOWING_JS = """
+() => {
+  const nodes = Array.from(document.querySelectorAll('div, span, a, p, button'));
+  const candidates = [];
+  const seen = new Set();
+  const RE = /^(?:关注\\s*([\\d.,]+\\s*[万亿]?)?|([\\d.,]+\\s*[万亿]?)\\s*关注)$/;
+  for (const node of nodes) {
+    const text = (node.innerText || '').replace(/\\s+/g, ' ').trim();
+    if (!text || text.length > 16) continue;
+    const match = text.match(RE);
+    if (!match) continue;
+    const clickable = node.closest('a, button, [class*="count"], [class*="item"]')
+                      || node;
+    if (seen.has(clickable)) continue;
+    seen.add(clickable);
+    try { clickable.scrollIntoView({block: 'center', inline: 'center'}); }
+    catch (error) {}
+    const box = clickable.getBoundingClientRect();
+    if (!box || box.width < 4 || box.height < 4) continue;
+    candidates.push({
+      digits: (match[1] || match[2] || '').replace(/\\s+/g, ''),
+      text: text,
+      tag: clickable.tagName || '',
+      cls: String(clickable.className || '').slice(0, 60),
+      href: clickable.getAttribute ? (clickable.getAttribute('href') || '') : '',
+      html: (clickable.outerHTML || '').slice(0, 160),
+      x: box.x + box.width / 2,
+      y: box.y + box.height / 2,
+    });
+    if (candidates.length >= 6) break;
+  }
+  // 带数字的优先（「关注 2」比只有标签「关注」更像入口）
+  candidates.sort((a, b) => (b.digits ? 1 : 0) - (a.digits ? 1 : 0));
+  return JSON.stringify(candidates);
+}
+"""
+
+# 按文本再找一次并点击（不依赖坐标，兜住坐标被遮挡的情况）
+CLICK_TARGET_JS = """
+(text) => {
+  const nodes = Array.from(document.querySelectorAll('div, span, a, p, button'));
+  for (const node of nodes) {
+    const value = (node.innerText || '').replace(/\\s+/g, ' ').trim();
+    if (value !== text) continue;
+    const clickable = node.closest('a, button, [class*="count"], [class*="item"]')
+                      || node;
+    try {
+      clickable.dispatchEvent(new MouseEvent('mousedown', {bubbles: true}));
+      clickable.dispatchEvent(new MouseEvent('mouseup', {bubbles: true}));
+      clickable.click();
+      return true;
+    } catch (error) {}
+  }
+  return false;
+}
+"""
+
+# DOM 兜底：从关注弹窗里收 user_id（接口一页都没拿到时用）
+# 返回 {scope, items}：scope 表示采集范围，全页结果不可信，交给差集过滤
+DOM_FOLLOWING_JS = """
+() => {
+  const out = [];
+  const seen = {};
+  const LINK = /\\/user\\/profile\\/([0-9a-zA-Z]+)/;
+  const NOISE = /^(已关注|互相关注|关注|粉丝|私信|回关|取消关注)$/;
+  const collect = (root) => {
+    root.querySelectorAll('a[href*="/user/profile/"]').forEach((node) => {
+      const match = (node.getAttribute('href') || '').match(LINK);
+      if (!match) return;
+      const uid = match[1];
+      if (!uid || uid === 'me' || seen[uid]) return;
+      seen[uid] = 1;
+      const card = node.closest('li, [class*="item"], [class*="user"], [class*="card"]')
+                   || node;
+      const cardText = (card.innerText || '').trim();
+      let name = (node.innerText || '').trim().split('\\n')[0];
+      if (!name || NOISE.test(name)) {
+        const lines = cardText.split('\\n').map((line) => line.trim())
+          .filter(Boolean);
+        name = lines.find((line) => !NOISE.test(line)) || '';
+      }
+      out.push({user_id: uid, nickname: name});
+    });
+  };
+  // 范围优先级：弹窗 → 关注列表容器 → 全页（全页不可信）
+  const dialogs = Array.from(document.querySelectorAll(
+    '[role="dialog"], [class*="modal"], [class*="dialog"], [class*="drawer"]'));
+  const hit = dialogs.find(
+    (node) => node.querySelectorAll('a[href*="/user/profile/"]').length >= 2);
+  if (hit) {
+    collect(hit);
+    return {scope: 'dialog', items: out};
+  }
+  for (const selector of ['.user-list', '.follow-list',
+                          '[class*="user-list"]', '[class*="follow"][class*="list"]']) {
+    const box = document.querySelector(selector);
+    if (box && box.querySelectorAll('a[href*="/user/profile/"]').length >= 2) {
+      collect(box);
+      return {scope: 'container', items: out};
+    }
+  }
+  collect(document);
+  return {scope: 'page', items: out};
+}
+"""
+
+# 页面自检：用于区分「弹窗没打开」和「接口换了」
+PAGE_STATS_JS = """
+() => ({
+  url: location.href,
+  title: document.title,
+  anchors: document.querySelectorAll('a[href*="/user/profile/"]').length,
+  dialog: !!document.querySelector('[role="dialog"], [class*="modal"], [class*="dialog"]'),
+})
 """
 
 
@@ -258,15 +462,94 @@ def _count_value(value):
     return int(number)
 
 
-def fans_count(interactions):
-    """interactions 里粉丝计数；没有返回 None"""
+def _interaction_count(interactions, keys):
+    """interactions 里某个计数的值；没有返回 None"""
     for item in interactions or ():
         if not isinstance(item, dict):
             continue
         key = item.get('type') or item.get('name') or ''
-        if key in ('fans', '粉丝'):
+        if key in keys:
             return _count_value(item.get('count'))
     return None
+
+
+def fans_count(interactions):
+    """interactions 里粉丝计数；没有返回 None"""
+    return _interaction_count(interactions, ('fans', '粉丝'))
+
+
+def follows_count(interactions):
+    """interactions 里「关注」计数；没有返回 None"""
+    return _interaction_count(interactions, ('follows', 'follow', '关注'))
+
+
+def read_me(page):
+    """
+    读取当前登录账号（explore 页的页面状态）
+
+    Returns:
+        dict: {'id': user_id, 'name': 昵称}；取不到返回 {}
+    """
+    try:
+        raw = page.evaluate(ME_STATE_JS)
+    except Exception:
+        return {}
+    try:
+        data = json.loads(raw or '{}')
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def read_me_links(page):
+    """页面上的主页链接（登录后导航里的「我」）；取不到返回空列表"""
+    try:
+        return [uid for uid in (page.evaluate(ME_LINK_JS) or []) if uid]
+    except Exception:
+        return []
+
+
+def _user_items(payload):
+    """在接口响应里找「用户」数组；笔记列表（带 note_card）不算"""
+    if not isinstance(payload, dict):
+        return []
+    sources = []
+    data = payload.get('data')
+    if isinstance(data, dict):
+        sources.append(data)
+    sources.append(payload)
+    for source in sources:
+        for key in FOLLOWING_LIST_KEYS:
+            value = source.get(key)
+            if not isinstance(value, list):
+                continue
+            items = [item for item in value
+                     if isinstance(item, dict)
+                     and not (item.get('note_card') or item.get('noteCard'))]
+            if items:
+                return items
+    return []
+
+
+def _users_of(items):
+    """
+    把用户数组转成 [{'name', 'uid'}]（字段名大小写与包装层级都不写死）
+
+    主页链接统一不带 xsec_token：token 会过期，记录文件里存下来后失效更难排查。
+    """
+    users = []
+    for item in items or ():
+        if not isinstance(item, dict):
+            continue
+        user = item.get('user') if isinstance(item.get('user'), dict) else item
+        uid = user.get('user_id') or user.get('userId') or user.get('id') or ''
+        uid = str(uid).strip() if uid else ''
+        if not uid:
+            continue
+        name = (user.get('nickname') or user.get('nick_name')
+                or user.get('name') or '').strip()
+        users.append({'name': name, 'uid': uid})
+    return users
 
 
 def read_ssr_notes(page):
@@ -808,4 +1091,480 @@ def fetch_user_notes(target, options=None, since_ts=None,
         'details': detail_stats,
         'since_ts': since_ts,
         'fetch_time': time.strftime('%Y-%m-%d %H:%M:%S'),
+    }
+
+
+def fetch_following(options=None, on_progress=None, should_stop=None, verbose=False):
+    """
+    抓取「当前登录账号」的关注列表
+
+    小红书没有独立的关注页：先取到本人 user_id 打开自己的主页，再点「关注 N」
+    弹出用户列表，滚动弹窗触发翻页。与抓笔记一样不手写签名：监听业务接口，
+    按「用户数组」结构判定（请求路径随版本变化，不写死），接口始终没响应时
+    退化为扫描弹窗里的主页链接。
+
+    Returns:
+        dict: owner / users / pages / total / cancelled
+              users 每项为 {'name': 昵称, 'url': 主页链接, 'uid': user_id}
+    """
+    from playwright.sync_api import sync_playwright
+
+    options = options or {}
+    profile_dir = options.get('profile_dir') or config.platform_profile_dir('xiaohongshu')
+    headless = bool(options.get('headless', True))
+    max_scroll = max(1, int(options.get('following_max_scroll') or 200))
+    limit = max(0, int(options.get('following_limit') or 0))
+    interval = max(0.0, float(options.get('following_interval') or 1.0))
+    idle_rounds = max(1, int(options.get('idle_rounds') or 8))
+    timeout_ms = max(5000, int(options.get('timeout_ms') or 30000))
+    channel = options.get('browser_channel')
+    proxy = options.get('proxy')
+    wait_login = max(0, int(options.get('wait_login') or 0))
+    page_cap = max(2.0, float(options.get('page_load_timeout') or 30))
+
+    users = []
+    seen = set()
+    pending = []
+    owner = ''
+    me_id = ''
+    page_index = 0
+    has_more = 1
+    expected = 0
+    stopped = False
+    api_seen = []          # 诊断用：本次任务见过的接口路径（去重、限量）
+    follow_hits = 0        # 诊断用：命中「关注」语义接口的次数
+    inflight = {'count': 0}   # 关注列表接口在途请求数：加载中不算「无新增」
+
+    def log(text):
+        if verbose:
+            print('  ' + text)
+
+    def emit(event):
+        if on_progress:
+            try:
+                on_progress(event)
+            except Exception:
+                pass
+
+    def cancelled():
+        return bool(should_stop and should_stop())
+
+    def merge_users(items):
+        """入库一批用户；返回新增人数（跳过自己）"""
+        added = 0
+        for user in _users_of(items):
+            if user['uid'] == me_id or user['uid'] in seen:
+                continue
+            seen.add(user['uid'])
+            users.append(user)
+            added += 1
+        return added
+
+    def on_response(response):
+        nonlocal follow_hits
+        url = response.url or ''
+        # 诊断用：记录所有业务接口路径（去掉域名与查询串），便于发现真正的关注列表接口
+        if '/api/' in url:
+            bare = url.split('?', 1)[0].split('://', 1)[-1]
+            path = bare[bare.find('/'):] if '/' in bare else bare
+            if len(api_seen) < 80 and path not in api_seen:
+                api_seen.append(path)
+        if FOLLOWING_HINT in url:
+            follow_hits += 1
+        if response.status == 200 and API_MARK in url:
+            # 结构判定放在 drain：接口路径随版本变化，不写死
+            pending.append(response)
+
+    def on_request(request):
+        """关注列表接口的请求进入在途状态；加载中不算「没有更多」"""
+        if FOLLOWING_HINT in (request.url or ''):
+            inflight['count'] += 1
+
+    def on_request_done(request):
+        if FOLLOWING_HINT in (request.url or '') and inflight['count'] > 0:
+            inflight['count'] -= 1
+
+    def drain():
+        """把已捕获的接口响应解析入队；不是用户数组的响应直接忽略"""
+        nonlocal page_index, has_more
+        while pending:
+            response = pending.pop(0)
+            url = response.url or ''
+            payload = browser.response_json(response)
+            if not isinstance(payload, dict):
+                continue
+            if payload.get('success') is False:
+                if FOLLOWING_HINT in url:
+                    raise RuntimeError(
+                        '关注列表接口返回失败（code={}）：{}；可能是登录态失效、'
+                        '关注列表被隐藏或被风控'.format(
+                            payload.get('code'), payload.get('msg') or '未知原因'))
+                continue
+
+            items = _user_items(payload)
+            if not items:
+                continue
+
+            added = merge_users(items)
+            data = payload.get('data') if isinstance(payload.get('data'), dict) else {}
+            value = data.get('has_more')
+            if value is not None:
+                has_more = value
+
+            page_index += 1
+            message = '第 {} 页：本页 {} 人，累计 {} 人'.format(
+                page_index, added, len(users))
+            log(message)
+            emit({'stage': 'following', 'pages': page_index,
+                  'count': len(users), 'message': message})
+
+    def page_snapshot():
+        """点击前页面里已有的主页链接，用于过滤全页扫描带进来的旧链接"""
+        try:
+            values = page.evaluate(SNAPSHOT_JS) or []
+        except Exception:
+            return set()
+        return set(value for value in values if value)
+
+    def merge_dom(baseline=None):
+        """从弹窗里兜底收人；返回新增人数
+
+        全页扫描不可信（导航、推荐位也会带主页链接），因此弹窗与容器内直接采信，
+        全页结果必须相对点击前的快照是新增的才收。
+        """
+        try:
+            result = page.evaluate(DOM_FOLLOWING_JS) or {}
+        except Exception:
+            return 0
+        scope = result.get('scope') or 'page'
+        items = result.get('items') or []
+        if scope == 'page':
+            if not baseline:
+                return 0
+            items = [item for item in items
+                     if ((item or {}).get('user_id') or '') not in baseline]
+
+        added = merge_users(items)
+        if added:
+            label = {'container': '关注列表容器', 'dialog': '关注弹窗',
+                     'page': '关注页新增链接'}.get(scope, scope)
+            first = users[-added]
+            message = '从{}补充 {} 人，累计 {} 人（首个：{}）'.format(
+                label, added, len(users), first['name'] or first['uid'])
+            log(message)
+            emit({'stage': 'following', 'pages': page_index,
+                  'count': len(users), 'message': message})
+        return added
+
+    def page_stats():
+        """页面现场信息：用于判断「弹窗没打开」还是「接口换了」"""
+        try:
+            return page.evaluate(PAGE_STATS_JS) or {}
+        except Exception:
+            return {}
+
+    def following_entries():
+        """「关注 N」入口的候选：坐标、链接与结构都带回来，供逐个尝试"""
+        try:
+            raw = page.evaluate(ACTIVATE_FOLLOWING_JS)
+        except Exception:
+            return []
+        try:
+            data = json.loads(raw or '[]')
+        except ValueError:
+            return []
+        return [item for item in data if isinstance(item, dict)]
+
+    def wait_for_list(seconds=3.0):
+        """点完等数据或弹窗：拿到用户、或弹出带列表的弹窗即算成功"""
+        waited = 0
+        limit_ms = int(max(1.0, seconds) * 1000)
+        while waited < limit_ms:
+            page.wait_for_timeout(500)
+            waited += 500
+            drain()
+            if users:
+                return True
+            stats = page_stats()
+            # 只要弹窗里有至少两条主页链接，说明列表已渲染出来
+            if stats.get('dialog') and stats.get('anchors', 0) >= 2:
+                return True
+        return False
+
+    def click_entry(entry):
+        """点一个候选：有链接先直接跳转，再真实鼠标点击，最后按文本 JS 点击
+
+        小红书监听的是真实指针事件，单纯 el.click() 常常打不开列表，
+        所以鼠标点击（含 mousedown / mouseup）放在 JS 点击之前。
+        """
+        href = (entry.get('href') or '').strip()
+        if href and 'javascript' not in href:
+            try:
+                page.goto(href, wait_until='domcontentloaded', timeout=timeout_ms)
+                if wait_for_list(4):
+                    return True
+                page.goto(PROFILE_URL.format(uid=me_id),
+                          wait_until='domcontentloaded', timeout=timeout_ms)
+            except Exception:
+                pass
+
+        try:
+            x = float(entry.get('x') or 0)
+            y = float(entry.get('y') or 0)
+            page.mouse.move(x, y)
+            page.wait_for_timeout(150)
+            page.mouse.click(x, y)
+            if wait_for_list(3):
+                return True
+        except Exception:
+            pass
+
+        try:
+            page.evaluate(CLICK_TARGET_JS, entry.get('text') or '')
+            if wait_for_list(3):
+                return True
+        except Exception:
+            pass
+        return False
+
+    def try_list_routes():
+        """部分版本用路由而不是弹窗：直接打开关注列表页试试；返回命中的后缀"""
+        for suffix in ('?tab=follow', '?showTab=following', '/following'):
+            if cancelled() or users:
+                return ''
+            try:
+                page.goto(PROFILE_URL.format(uid=me_id) + suffix,
+                          wait_until='domcontentloaded', timeout=timeout_ms)
+            except Exception:
+                continue
+            if wait_for_list(4):
+                return suffix
+        return ''
+
+    stop_reason = 'max_scroll'
+    emit({'stage': 'following', 'pages': 0, 'count': 0, 'message': '正在启动浏览器…'})
+
+    with sync_playwright() as playwright:
+        context = browser.launch_context(
+            playwright, profile_dir, headless,
+            channel=channel, proxy=proxy)
+        try:
+            page = context.pages[0] if context.pages else context.new_page()
+            page.on('response', on_response)
+            page.on('request', on_request)
+            page.on('requestfinished', on_request_done)
+            page.on('requestfailed', on_request_done)
+            page.goto(EXPLORE_URL, wait_until='domcontentloaded', timeout=timeout_ms)
+
+            # 关注列表只有登录后才可见：先确保登录，再去自己的主页
+            logged, _modal = browser.login_state(
+                page, LOGIN_COOKIE_NAMES, LOGIN_MODAL_SELECTOR)
+            if not logged:
+                emit({'stage': 'following', 'pages': 0, 'count': 0,
+                      'message': '未登录，等待扫码…'})
+                logged = browser.wait_for_login(
+                    page, wait_login, LOGIN_COOKIE_NAMES, LOGIN_MODAL_SELECTOR,
+                    should_stop=should_stop, on_progress=on_progress,
+                    verbose=verbose, required_label='web_session')
+                if logged:
+                    # 登录成功后才会有当前用户信息，重新加载一次页面状态
+                    page.reload(wait_until='domcontentloaded')
+            if not logged:
+                raise RuntimeError(
+                    '未登录小红书：请把 [platforms.xiaohongshu] 的 headless 设为 false '
+                    '后重启，在弹出的窗口里扫码登录（登录态保存在 {}）'.format(profile_dir))
+
+            # 本人账号：页面状态下发，稍等再读一次取更全
+            me = read_me(page)
+            waited = 0
+            while not me.get('id') and waited < 6000 and not cancelled():
+                page.wait_for_timeout(1000)
+                waited += 1000
+                me = read_me(page)
+            me_id = (me.get('id') or '').strip()
+            owner = (me.get('name') or '').strip()
+            if not me_id:
+                links = read_me_links(page)
+                me_id = links[0] if links else ''
+            if not me_id:
+                raise RuntimeError(
+                    '无法确定当前登录账号：小红书未登录或页面没加载完，'
+                    '请在本次弹出的浏览器窗口里确认已登录后重试')
+
+            page.goto(PROFILE_URL.format(uid=me_id), wait_until='domcontentloaded',
+                      timeout=timeout_ms)
+            basic, interactions = read_user_state(page)
+            waited = 0
+            while not basic.get('nickname') and waited < 6000 and not cancelled():
+                page.wait_for_timeout(500)
+                waited += 500
+                basic, interactions = read_user_state(page)
+            if not owner:
+                owner = (basic.get('nickname') or '').strip()
+            expected = follows_count(interactions) or 0
+            emit({'stage': 'following', 'pages': 0, 'count': 0,
+                  'message': '已打开{}的主页，正在点开「关注」列表…'.format(
+                      owner or '本人')})
+
+            # 点击前的链接快照：之后全页扫描只收新增的
+            baseline = page_snapshot()
+            # 丢掉点开之前的响应（explore / 主页笔记列表），只看点开后的接口
+            del pending[:]
+
+            entries = following_entries()
+            for entry in entries[:3]:
+                digits = (entry.get('digits') or '').strip()
+                if digits:
+                    expected = _count_value(digits) or expected
+            if entries:
+                emit({'stage': 'following', 'pages': 0, 'count': 0,
+                      'message': '「关注」入口候选 {} 个：{}'.format(
+                          len(entries),
+                          '；'.join('{}「{}」'.format(
+                              (item.get('tag') or '?'),
+                              (item.get('text') or '')[:16])
+                              for item in entries[:3]))})
+            else:
+                emit({'stage': 'following', 'pages': 0, 'count': 0,
+                      'message': '页面上没找到「关注」入口，先试关注列表路由…'})
+
+            clicked = None
+            for entry in entries[:3]:
+                if cancelled() or users:
+                    break
+                if click_entry(entry):
+                    clicked = entry
+                    break
+            if clicked is not None:
+                emit({'stage': 'following', 'pages': 0, 'count': 0,
+                      'message': '已点开「{}」，开始收集…'.format(
+                          clicked.get('text') or '关注')})
+            elif not users:
+                suffix = try_list_routes()
+                if suffix:
+                    emit({'stage': 'following', 'pages': 0, 'count': 0,
+                          'message': '关注列表页可用（{}），开始收集…'.format(suffix)})
+
+            # 等首屏：接口与弹窗渲染两路，谁先到用谁
+            waited = 0
+            while not users and waited < 15000:
+                if cancelled():
+                    stop_reason = '用户取消'
+                    stopped = True
+                    break
+                page.wait_for_timeout(1000)
+                waited += 1000
+                drain()
+                if waited % 3000 == 0:
+                    merge_dom(baseline)
+                if waited % 5000 == 0:
+                    stats = page_stats()
+                    emit({'stage': 'following', 'pages': page_index,
+                          'count': len(users),
+                          'message': '等待关注列表…（{} 秒，命中接口 {} 次，'
+                                     '页面主页链接 {} 个）'.format(
+                                         waited // 1000, follow_hits,
+                                         stats.get('anchors', 0))})
+
+            if not users and not stopped:
+                stats = page_stats()
+                emit({'stage': 'following', 'pages': 0, 'count': 0,
+                      'message': '页面自检：url={} | 标题={} | 主页链接 {} 个 | 弹窗={}'.format(
+                          stats.get('url', ''), stats.get('title', ''),
+                          stats.get('anchors', 0),
+                          '有' if stats.get('dialog') else '无')})
+                # 入口结构打一行，便于判断「点错了节点」还是「入口本身不可点」
+                for item in entries[:2]:
+                    emit({'stage': 'following', 'pages': 0, 'count': 0,
+                          'message': '入口结构：{}'.format(
+                              (item.get('html') or '')[:160])})
+                if api_seen:
+                    emit({'stage': 'following', 'pages': 0, 'count': 0,
+                          'message': '已捕获接口：{}'.format('、'.join(api_seen[:20]))})
+                if not expected:
+                    # 关注数为 0：多半真的没关注任何人，交给编排层提示
+                    return {'owner': owner, 'users': [], 'pages': 0, 'total': 0,
+                            'cancelled': False}
+                raise RuntimeError(
+                    '未拿到关注列表：可能该账号在隐私设置里隐藏了关注列表，'
+                    '或「关注」入口打不开（小红书改版）。已捕获的接口见日志；'
+                    '可先在浏览器里手动点开确认后重试')
+
+            if users:
+                last_total = len(users)
+                idle = 0
+                for _index in range(max_scroll):
+                    if cancelled():
+                        stop_reason = '用户取消'
+                        stopped = True
+                        break
+                    if limit and len(users) >= limit:
+                        stop_reason = '达到人数上限'
+                        break
+                    if has_more in (0, False):
+                        stop_reason = 'has_more=0'
+                        break
+                    browser.scroll_step(page, FOLLOWING_SELECTORS)
+                    page.wait_for_timeout(int(max(0.2, interval) * 1000))
+                    drain()
+                    # 接口还在飞：这是在加载，不是「没有更多」；等它回来再判断
+                    waited = 0
+                    while inflight['count'] > 0 and waited < page_cap * 1000:
+                        page.wait_for_timeout(500)
+                        waited += 500
+                        drain()
+                        if len(users) > last_total:
+                            break
+                    if len(users) > last_total:
+                        last_total = len(users)
+                        idle = 0
+                        continue
+                    idle += 1
+                    # 接口连续几次没有增量时，试一次弹窗兜底
+                    if idle >= 2:
+                        merge_dom(baseline)
+                        if len(users) > last_total:
+                            last_total = len(users)
+                            idle = 0
+                            continue
+                    if idle >= idle_rounds:
+                        stop_reason = '连续 {} 次无新增'.format(idle)
+                        break
+                else:
+                    stop_reason = '达到 following_max_scroll 上限'
+
+            if not owner:
+                try:
+                    owner = page.title().split(' - ')[0].strip()
+                except Exception:
+                    owner = ''
+        finally:
+            try:
+                context.close()
+            except Exception:
+                pass
+
+    if limit and len(users) > limit:
+        users = users[:limit]
+
+    names = [user['name'] or user['uid'] for user in users[:5]]
+    detail = '（前几位：{}）'.format('、'.join(names)) if names else ''
+    log('关注列表抓取结束：{}（{} 人）'.format(stop_reason, len(users)))
+    emit({'stage': 'following', 'pages': page_index, 'count': len(users),
+          'message': '抓取结束：{}，共 {} 人{}'.format(stop_reason, len(users), detail)})
+    # 页面上的关注数可作粗校验：不等就提示，避免把推荐位当成关注列表
+    if expected and users and expected != len(users):
+        emit({'stage': 'following', 'pages': page_index, 'count': len(users),
+              'message': '注意：页面显示关注 {} 人，实际收集 {} 人，可能有遗漏'.format(
+                  expected, len(users))})
+
+    return {
+        'owner': owner,
+        'users': [{'name': user['name'] or user['uid'],
+                   'url': PROFILE_URL.format(uid=user['uid']),
+                   'uid': user['uid']}
+                  for user in users],
+        'pages': page_index,
+        'total': len(users),
+        'cancelled': stopped,
     }

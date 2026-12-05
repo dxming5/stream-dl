@@ -19,6 +19,7 @@ class XiaohongshuPlatform(Platform):
     key = 'xiaohongshu'
     label = '小红书'
     media_label = '小红书笔记'
+    supports_following = True
 
     def __init__(self):
         self._options = None
@@ -68,6 +69,17 @@ class XiaohongshuPlatform(Platform):
 
     def build_job(self, entry, media_label=''):
         return assemble.build_job(entry, media_label or self.media_label)
+
+    # ---------------- 关注列表 ----------------
+
+    def following(self, options, on_progress=None, should_stop=None):
+        """抓当前登录账号的关注列表（只出链接，不下载）"""
+        return scraper.fetch_following(
+            options=options,
+            on_progress=on_progress,
+            should_stop=should_stop,
+            verbose=False,
+        )
 
     def headers(self):
         return assemble.headers()

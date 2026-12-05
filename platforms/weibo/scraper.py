@@ -69,6 +69,17 @@ REQUEST_HEADERS = {
     'X-Requested-With': 'XMLHttpRequest',
 }
 
+# ---------------- 关注列表 ----------------
+
+# 「我关注的人」容器：只对当前登录账号有效，page 从 1 递增
+FOLLOWING_CONTAINER = '231093_-_selffollowed'
+
+# 关注列表页间隔下限（秒）：微博接口对高频请求敏感，比抓作品留更长间隔
+FOLLOWING_MIN_INTERVAL = 1.5
+
+# 关注的页入口：登录后打开一次，让 Cookie/票据落到 m.weibo.cn 域上
+HOME_URL = 'https://m.weibo.cn/'
+
 
 # ---------------- 链接与字段解析 ----------------
 
@@ -227,7 +238,49 @@ def _int_value(value):
     return int(number)
 
 
-def request_json(context, url, timeout_ms, retries=None):
+def _following_url(page_no):
+    """「我关注的人」容器地址：page 从 1 递增"""
+    return '{}?containerid={}&page={}'.format(API, FOLLOWING_CONTAINER, page_no)
+
+
+def _user_cards(card):
+    """用户卡可能直接在 cards 里，也可能包在 card_group 里"""
+    group = card.get('card_group') if isinstance(card, dict) else None
+    if isinstance(group, list):
+        return [item for item in group if isinstance(item, dict)]
+    return [card] if isinstance(card, dict) else []
+
+
+def following_users(payload):
+    """从关注列表响应里取 [{name, uid}]；没有用户卡时返回空列表"""
+    users = []
+    data = payload.get('data') if isinstance(payload, dict) else None
+    cards = (data or {}).get('cards') if isinstance(data, dict) else None
+    for card in cards or []:
+        for item in _user_cards(card):
+            user = item.get('user')
+            if not isinstance(user, dict):
+                continue
+            uid = str(user.get('id') or user.get('idstr') or '').strip()
+            if not uid:
+                continue
+            name = (user.get('screen_name') or user.get('name') or '').strip()
+            users.append({'name': name, 'uid': uid})
+    return users
+
+
+def _xsrf_headers(page):
+    """关注列表请求要带的 XSRF-TOKEN（微博前端自己也带；取不到就不带）"""
+    try:
+        for cookie in page.context.cookies('https://m.weibo.cn/'):
+            if cookie.get('name') == 'XSRF-TOKEN' and cookie.get('value'):
+                return {'X-XSRF-TOKEN': cookie.get('value')}
+    except Exception:
+        pass
+    return {}
+
+
+def request_json(context, url, timeout_ms, retries=None, headers=None):
     """
     请求接口并返回 JSON
 
@@ -237,15 +290,21 @@ def request_json(context, url, timeout_ms, retries=None):
     例外：翻到最后一页时接口返回 ok=0 +「这里还没有内容」，
     这是「没有更多内容」的正常结束信号，返回 None 交给调用方收尾。
 
+    Args:
+        headers: 额外请求头（如关注列表要带的 XSRF-TOKEN）
+
     Returns:
         dict|None: 接口 JSON；已经没有更多内容时返回 None
     """
     attempts = max(1, int(retries if retries is not None else config.MAX_RETRY) + 1)
     last_error = ''
+    request_headers = dict(REQUEST_HEADERS)
+    if headers:
+        request_headers.update(headers)
 
     for attempt in range(attempts):
         try:
-            response = context.request.get(url, headers=REQUEST_HEADERS,
+            response = context.request.get(url, headers=request_headers,
                                            timeout=max(5000, int(timeout_ms)))
         except Exception as error:
             last_error = str(error)
@@ -297,15 +356,12 @@ def fetch_profile(context, uid, timeout_ms):
     return user if isinstance(user, dict) else {}
 
 
-def api_login_state(context, timeout_ms):
+def api_config(context, timeout_ms):
     """
-    用 m.weibo.cn 的 config 接口判定登录态
-
-    匿名访客也带 SUB/SUBP Cookie，只查 Cookie 名会把「游客」当「已登录」，
-    于是拿匿名态去取数，只能看到首页的一小部分微博。
+    m.weibo.cn 的 config 接口：登录态与本人 uid 都在这里
 
     Returns:
-        bool|None: True 已登录 / False 未登录 / None 接口不可用无法判定
+        dict|None: data 字段；接口不可用时返回 None
     """
     try:
         response = context.request.get(
@@ -316,6 +372,20 @@ def api_login_state(context, timeout_ms):
         return None
 
     data = payload.get('data') if isinstance(payload, dict) else None
+    return data if isinstance(data, dict) else None
+
+
+def api_login_state(context, timeout_ms):
+    """
+    用 m.weibo.cn 的 config 接口判定登录态
+
+    匿名访客也带 SUB/SUBP Cookie，只查 Cookie 名会把「游客」当「已登录」，
+    于是拿匿名态去取数，只能看到首页的一小部分微博。
+
+    Returns:
+        bool|None: True 已登录 / False 未登录 / None 接口不可用无法判定
+    """
+    data = api_config(context, timeout_ms)
     if not isinstance(data, dict) or 'login' not in data:
         return None
     return bool(data.get('login'))
@@ -697,4 +767,176 @@ def fetch_user_posts(target, options=None, since_ts=None,
         'cancelled': stopped,
         'since_ts': since_ts,
         'fetch_time': time.strftime('%Y-%m-%d %H:%M:%S'),
+    }
+
+
+def fetch_following(options=None, on_progress=None, should_stop=None, verbose=False):
+    """
+    抓取「当前登录账号」的关注列表
+
+    微博不靠页面滚动：登录后用同一浏览器上下文直接请求 m.weibo.cn 的
+    「我关注的人」容器（231093_-_selffollowed），page 从 1 递增，直到接口
+    返回「这里还没有内容」。鉴权只靠 Cookie（有 XSRF-TOKEN 就一并带上）。
+
+    Returns:
+        dict: owner / users / pages / total / cancelled
+              users 每项为 {'name': 昵称, 'url': 主页链接, 'uid': 数字 uid}
+    """
+    from playwright.sync_api import sync_playwright
+
+    options = options or {}
+    profile_dir = options.get('profile_dir') or config.platform_profile_dir('weibo')
+    headless = bool(options.get('headless', True))
+    timeout_ms = max(5000, int(options.get('timeout_ms') or 30000))
+    channel = options.get('browser_channel')
+    proxy = options.get('proxy')
+    # 翻页上限复用公共参数（微博按「页」计）
+    page_limit = max(1, int(options.get('following_max_scroll') or DEFAULT_PAGE_LIMIT))
+    limit = max(0, int(options.get('following_limit') or 0))
+    interval = max(FOLLOWING_MIN_INTERVAL,
+                   float(options.get('following_interval') or FOLLOWING_MIN_INTERVAL))
+
+    users = []
+    seen = set()
+    owner = ''
+    page_index = 0
+    expected = 0
+    stopped = False
+    stop_reason = ''
+
+    def log(text):
+        if verbose:
+            print('  ' + text)
+
+    def emit(event):
+        if on_progress:
+            try:
+                on_progress(event)
+            except Exception:
+                pass
+
+    def cancelled():
+        return bool(should_stop and should_stop())
+
+    def merge(items):
+        """入库一批用户；返回新增人数"""
+        added = 0
+        for user in items:
+            if user['uid'] in seen:
+                continue
+            seen.add(user['uid'])
+            users.append(user)
+            added += 1
+        return added
+
+    emit({'stage': 'following', 'pages': 0, 'count': 0, 'message': '正在启动浏览器…'})
+
+    with sync_playwright() as playwright:
+        context = browser.launch_context(
+            playwright, profile_dir, headless,
+            channel=channel, proxy=proxy)
+        try:
+            page = context.pages[0] if context.pages else context.new_page()
+            page.goto(HOME_URL, wait_until='domcontentloaded', timeout=timeout_ms)
+
+            # 关注列表只对登录账号可见：先确保登录（失败绝不继续）
+            if not ensure_login(page, profile_dir, options,
+                                on_progress=on_progress,
+                                should_stop=should_stop, verbose=verbose):
+                if cancelled():
+                    return {'owner': '', 'users': [], 'pages': 0, 'total': 0,
+                            'cancelled': True}
+                raise RuntimeError(
+                    '未登录微博：请在弹出的浏览器窗口扫码登录后重试'
+                    '（登录态保存在 {}，首次使用需把 headless 设为 false）'.format(
+                        profile_dir))
+
+            # 本人 uid：config 接口（data.uid）是唯一可靠来源
+            config_data = api_config(context, timeout_ms) or {}
+            me_id = str(config_data.get('uid') or '').strip()
+            if not me_id.isdigit():
+                raise RuntimeError(
+                    '无法确定当前登录账号：微博 config 接口没有返回 uid，'
+                    '请重新登录后重试（登录态保存在 {}）'.format(profile_dir))
+
+            profile = fetch_profile(context, me_id, timeout_ms)
+            owner = (profile.get('screen_name')
+                     or config_data.get('nick') or '').strip()
+            expected = _int_value(profile.get('follow_count')) or 0
+            emit({'stage': 'following', 'pages': 0, 'count': 0,
+                  'message': '已登录{}，开始读取关注列表…'.format(
+                      '（{}）'.format(owner) if owner else '')})
+
+            headers = _xsrf_headers(page)
+
+            while page_index < page_limit:
+                if cancelled():
+                    stopped = True
+                    stop_reason = '用户取消'
+                    break
+                if limit and len(users) >= limit:
+                    stop_reason = '达到人数上限'
+                    break
+
+                try:
+                    payload = request_json(context, _following_url(page_index + 1),
+                                           timeout_ms, headers=headers)
+                except RuntimeError as error:
+                    # 已抓到的不因后面某页失败而丢弃；一页都没拿到才算失败
+                    if not users:
+                        raise
+                    stop_reason = '第 {} 页请求失败，保留已抓取的 {} 人：{}'.format(
+                        page_index + 1, len(users), error)
+                    break
+                if payload is None:
+                    # 翻到底：接口返回「这里还没有内容」，属于正常结束
+                    stop_reason = stop_reason or '没有更多内容'
+                    break
+
+                page_index += 1
+                added = merge(following_users(payload))
+                message = '第 {} 页：本页 {} 人，累计 {} 人'.format(
+                    page_index, added, len(users))
+                log(message)
+                emit({'stage': 'following', 'pages': page_index,
+                      'count': len(users), 'message': message})
+
+                if not added:
+                    # 接口重复返回同一页（常见于越界翻页）：当作到底，避免死循环
+                    stop_reason = '本页无新增，已到底'
+                    break
+                if not _sleep(interval, should_stop):
+                    stopped = True
+                    stop_reason = '用户取消'
+                    break
+        finally:
+            try:
+                context.close()
+            except Exception:
+                pass
+
+    if limit and len(users) > limit:
+        users = users[:limit]
+
+    names = [user['name'] or user['uid'] for user in users[:5]]
+    detail = '（前几位：{}）'.format('、'.join(names)) if names else ''
+    log('关注列表抓取结束：{}（{} 人）'.format(stop_reason or '-', len(users)))
+    emit({'stage': 'following', 'pages': page_index, 'count': len(users),
+          'message': '抓取结束：{}，共 {} 人{}'.format(
+              stop_reason or '完成', len(users), detail)})
+    # 资料里的关注数可作粗校验：不等就提示，避免把接口异常当成正常结束
+    if expected and users and expected != len(users):
+        emit({'stage': 'following', 'pages': page_index, 'count': len(users),
+              'message': '注意：资料显示关注 {} 人，实际收集 {} 人，可能有遗漏'.format(
+                  expected, len(users))})
+
+    return {
+        'owner': owner,
+        'users': [{'name': user['name'] or user['uid'],
+                   'url': home_url(user['uid']),
+                   'uid': user['uid']}
+                  for user in users],
+        'pages': page_index,
+        'total': len(users),
+        'cancelled': stopped,
     }
