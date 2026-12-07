@@ -6,6 +6,10 @@ __pycache__/
 build/
 dist/
 
+# ---- 打包产物（packaging/ 下）----
+package/stream-dl/
+package/*.exe
+
 # ---- 虚拟环境 ----
 /.venv/
 venv/
