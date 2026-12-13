@@ -28,11 +28,6 @@ DEFAULT_SECTION = 'platforms.default'
 PROFILE_ROOT = os.path.join(BASE_DIR, '.pw_profile')
 
 
-def _parse_types(value):
-    """把逗号分隔的整数串转成 tuple（标准库无此类型，需自行解析）"""
-    return tuple(int(item.strip()) for item in str(value).split(',') if item.strip())
-
-
 def _locate_config():
     """配置文件只认 conf/config.ini；旧位置留给迁移提示"""
     if os.path.exists(CONFIG_PATH):
@@ -105,11 +100,13 @@ PORT = _parser.getint('web', 'port', fallback=5000)
 PORT_RANGE = _parser.getint('web', 'port_range', fallback=10)
 
 # 浏览器标签标题；配置留空时用这里的默认值
-WEB_TITLE = _parser.get('web', 'title', fallback='').strip() or '抖音视频 / 图片 批量下载'
+WEB_TITLE = _parser.get('web', 'title', fallback='').strip() or '批量下载器'
 
 
 # ---------------- 平台（抓取 + 下载） ----------------
 
+# 各平台共用的抓取参数默认值。这里只放与平台无关的通用项；平台专属参数
+# 及其默认值由各自的适配层声明，经 platform_option() 原样读取。
 _PLATFORM_DEFAULTS = {
     'headless': 'true',
     'profile_dir': '',
@@ -125,8 +122,6 @@ _PLATFORM_DEFAULTS = {
     'following_max_scroll': '200',
     'following_limit': '0',
     'following_interval': '1.0',
-    'image_types': '68',
-    'video_types': '0,51,55,61,66',
     'referer': '',
     'accept': '',
 }
@@ -147,9 +142,21 @@ def _platform_section(key):
     return section
 
 
+def platform_option(key, option, default=''):
+    """读取平台段的单个原始配置项；公用层不解释键的含义
+
+    取值顺序：平台段 → [platforms.default] → 调用方给的 default。
+    平台专属参数的含义与默认值都由适配层自己掌握，core 只做透传。
+    """
+    for name in (_platform_section(key), DEFAULT_SECTION):
+        if _parser.has_option(name, option):
+            return (_parser.get(name, option) or '').strip()
+    return default
+
+
 def platform_settings(key):
     """
-    读取某个平台的参数
+    读取某个平台的通用参数
 
     取值顺序：平台段 → [platforms.default] → 代码内默认值
 
@@ -157,16 +164,12 @@ def platform_settings(key):
         dict: profile_dir / headless / wait_login / max_scroll / idle_rounds /
               page_wait / page_load_timeout / month_days / browser_channel /
               proxy / timeout_ms / following_max_scroll / following_limit /
-              following_interval / image_types / video_types / referer / accept
+              following_interval / referer / accept
     """
-    section = _platform_section(key)
     fallback = _PLATFORM_DEFAULTS
 
     def raw(option):
-        for name in (section, DEFAULT_SECTION):
-            if _parser.has_option(name, option):
-                return (_parser.get(name, option) or '').strip()
-        return fallback[option]
+        return platform_option(key, option) or fallback[option]
 
     def number(option, minimum):
         try:
@@ -174,12 +177,6 @@ def platform_settings(key):
         except ValueError:
             value = int(fallback[option])
         return max(minimum, value)
-
-    def types(option):
-        try:
-            return _parse_types(raw(option) or fallback[option])
-        except ValueError:
-            return _parse_types(fallback[option])
 
     def flag(option):
         value = raw(option) or fallback[option]
@@ -210,8 +207,6 @@ def platform_settings(key):
         'following_max_scroll': number('following_max_scroll', 1),
         'following_limit': number('following_limit', 0),
         'following_interval': decimal('following_interval', 0.0),
-        'image_types': types('image_types'),
-        'video_types': types('video_types'),
         'referer': raw('referer'),
         'accept': raw('accept'),
     }

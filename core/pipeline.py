@@ -77,7 +77,8 @@ def run(url, month_days, task):
         folder = safe_name(info.get('nickname') or '') or target
         if not folder:
             return
-        uid = (info.get('user_id') or '').strip()
+        # uid 由平台规范化成目录名可用形式（默认实现只去首尾空白）
+        uid = (platform.normalize_uid(info.get('user_id')) or '').strip()
         record = (folder, info.get('user_url') or '', uid,
                   info.get('follower_count'))
         if record == registered['record']:
@@ -186,7 +187,7 @@ def _finish(task, flow, blogger, registered, failure, target, cancelled):
 def mark_downloaded(platform, users):
     """给关注列表每项标注是否已有下载目录（只读记录文件，不建目录）
 
-    记录文件名就是平台用户 ID（抖音关注列表返回的也是 sec_user_id）。
+    判定依据是博主记录里的平台用户 ID，与关注列表返回的 uid 同口径。
     """
     existing = set()
     for blogger in store.platform_bloggers(platform.key):
@@ -197,7 +198,8 @@ def mark_downloaded(platform, users):
     items = []
     for user in users:
         item = dict(user)
-        item['downloaded'] = bool(item.get('uid') and item.get('uid') in existing)
+        uid = (platform.normalize_uid(item.get('uid')) or '').strip()
+        item['downloaded'] = bool(uid and uid in existing)
         items.append(item)
     return items
 

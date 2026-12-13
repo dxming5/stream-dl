@@ -151,6 +151,23 @@ USER_STATE_JS = """
 }
 """
 
+# 登录态：小红书匿名访问也会下发 web_session，不能只看 Cookie；
+# 页面状态里的 user.loggedIn / userInfo.guest 才是可靠依据。
+LOGIN_STATE_JS = """
+() => {
+  const state = window.__INITIAL_STATE__ || {};
+  const unwrap = (value) => (
+    value && typeof value === 'object' && value.__v_isRef ? value._value : value);
+  const user = unwrap(state.user) || {};
+  const info = unwrap(user.userInfo) || {};
+  const flag = unwrap(user.loggedIn);
+  return JSON.stringify({
+    ready: typeof flag === 'boolean',
+    logged: flag === true && info.guest !== true,
+  });
+}
+"""
+
 # 本人账号：explore 页登录后把当前用户写进页面状态（userInfo / user）
 ME_STATE_JS = """
 () => {
@@ -509,6 +526,86 @@ def read_me_links(page):
         return []
 
 
+def is_logged_in(page):
+    """
+    以页面状态判定小红书登录态（匿名态也有 web_session，Cookie 不可靠）
+
+    页面状态是异步填充的：刚打开时可能还没有 loggedIn 字段，短暂等待即可。
+    """
+    waited = 0
+    while waited < 3000:
+        try:
+            data = json.loads(page.evaluate(LOGIN_STATE_JS) or '{}')
+            if data.get('ready'):
+                return bool(data.get('logged'))
+        except Exception:
+            pass
+        try:
+            page.wait_for_timeout(300)
+        except Exception:
+            return False
+        waited += 300
+    return False
+
+
+def login_state(page):
+    """登录态 = Cookie + 页面状态；返回 (是否已登录, 是否有登录弹窗)"""
+    logged, modal = browser.login_state(
+        page, LOGIN_COOKIE_NAMES, LOGIN_MODAL_SELECTOR)
+    if not logged:
+        return False, modal
+    return is_logged_in(page), modal
+
+
+def wait_for_xhs_login(page, seconds, should_stop=None, on_progress=None,
+                       verbose=True):
+    """小红书专用扫码等待：Cookie + 页面状态双校验，避免把游客当已登录
+
+    不复用 core.browser.wait_for_login：那里的判定只看 Cookie，而小红书
+    匿名态同样下发 web_session。平台差异留在平台层，core 保持公用。
+    """
+    def say(text):
+        if verbose:
+            print('  ' + text)
+        if on_progress:
+            try:
+                on_progress({'stage': 'following', 'message': text})
+            except Exception:
+                pass
+
+    def logged_now():
+        if not is_logged_in(page):
+            return False
+        try:
+            return any(cookie.get('name') in LOGIN_COOKIE_NAMES
+                       and cookie.get('value')
+                       for cookie in page.context.cookies())
+        except Exception:
+            return False
+
+    if logged_now():
+        return True
+    say('检测到未登录（登录态校验未通过），最多等待 {} 秒'.format(seconds))
+    say('注意：必须在这个浏览器窗口里登录（请手动切换过去），你平时用的浏览器登录无效')
+    waited = 0
+    while waited < seconds * 1000:
+        if should_stop and should_stop():
+            say('等待登录已取消')
+            return False
+        try:
+            page.wait_for_timeout(2000)
+        except Exception:
+            return False
+        waited += 2000
+        if logged_now():
+            say('登录成功，继续读取关注列表')
+            return True
+        if waited % 20000 == 0:
+            say('已等待 {}/{} 秒…'.format(waited // 1000, seconds))
+    say('等待超时，按未登录状态继续')
+    return False
+
+
 def _user_items(payload):
     """在接口响应里找「用户」数组；笔记列表（带 note_card）不算"""
     if not isinstance(payload, dict):
@@ -594,6 +691,7 @@ def open_detail(context, note, timeout_ms):
     打开一条笔记的详情页并取回完整数据
 
     详情页对 xsec_source 敏感，两种来源都试；状态与接口两路取到即用。
+    详情标签一律后台创建，不激活浏览器窗口。
 
     Returns:
         dict|None: 笔记数据（字段大小写与列表可能不同，由解析层兼容）
@@ -611,7 +709,10 @@ def open_detail(context, note, timeout_ms):
     for source in ('pc_user', 'pc_followed'):
         url = ('https://www.xiaohongshu.com/explore/{}'
                '?xsec_token={}&xsec_source={}').format(note_id, token, source)
-        page = context.new_page()
+        # 已禁用 context.new_page()（前台创建会激活窗口）；统一走公用后台入口
+        page = browser.new_background_page(context)
+        if page is None:
+            continue
         captured = []
 
         def on_response(response, bucket=captured):
@@ -923,7 +1024,11 @@ def fetch_user_notes(target, options=None, since_ts=None,
             playwright, profile_dir, headless,
             channel=channel, proxy=proxy)
         try:
-            page = context.pages[0] if context.pages else context.new_page()
+            # 已禁用 context.new_page()：兜底也只走后台创建，不激活窗口
+            page = (context.pages[0] if context.pages
+                    else browser.new_background_page(context))
+            if page is None:
+                raise RuntimeError('无法创建后台标签页：浏览器上下文无可用页面')
             page.on('response', on_response)
             page.goto(user_url, wait_until='domcontentloaded', timeout=timeout_ms)
             emit({'stage': 'scrape', 'pages': 0, 'count': 0,
@@ -1349,30 +1454,34 @@ def fetch_following(options=None, on_progress=None, should_stop=None, verbose=Fa
             playwright, profile_dir, headless,
             channel=channel, proxy=proxy)
         try:
-            page = context.pages[0] if context.pages else context.new_page()
+            # 已禁用 context.new_page()：兜底也只走后台创建，不激活窗口
+            page = (context.pages[0] if context.pages
+                    else browser.new_background_page(context))
+            if page is None:
+                raise RuntimeError('无法创建后台标签页：浏览器上下文无可用页面')
             page.on('response', on_response)
             page.on('request', on_request)
             page.on('requestfinished', on_request_done)
             page.on('requestfailed', on_request_done)
             page.goto(EXPLORE_URL, wait_until='domcontentloaded', timeout=timeout_ms)
 
-            # 关注列表只有登录后才可见：先确保登录，再去自己的主页
-            logged, _modal = browser.login_state(
-                page, LOGIN_COOKIE_NAMES, LOGIN_MODAL_SELECTOR)
+            # 关注列表只有登录后才可见：先确保登录，再去自己的主页。
+            # 匿名态也带 web_session，必须用页面状态再次确认，否则会把游客
+            # 当已登录，反复 reload / 跳主页 / 点「关注」却永远拿不到列表。
+            logged, _modal = login_state(page)
             if not logged:
                 emit({'stage': 'following', 'pages': 0, 'count': 0,
                       'message': '未登录，等待扫码…'})
-                logged = browser.wait_for_login(
-                    page, wait_login, LOGIN_COOKIE_NAMES, LOGIN_MODAL_SELECTOR,
-                    should_stop=should_stop, on_progress=on_progress,
-                    verbose=verbose, required_label='web_session')
+                logged = wait_for_xhs_login(
+                    page, wait_login, should_stop=should_stop,
+                    on_progress=on_progress, verbose=verbose)
                 if logged:
                     # 登录成功后才会有当前用户信息，重新加载一次页面状态
                     page.reload(wait_until='domcontentloaded')
             if not logged:
                 raise RuntimeError(
-                    '未登录小红书：请把 [platforms.xiaohongshu] 的 headless 设为 false '
-                    '后重启，在弹出的窗口里扫码登录（登录态保存在 {}）'.format(profile_dir))
+                    '未登录小红书：请在浏览器窗口里扫码登录后再试'
+                    '（headless 需为 false，登录态保存在 {}）'.format(profile_dir))
 
             # 本人账号：页面状态下发，稍等再读一次取更全
             me = read_me(page)
@@ -1389,7 +1498,7 @@ def fetch_following(options=None, on_progress=None, should_stop=None, verbose=Fa
             if not me_id:
                 raise RuntimeError(
                     '无法确定当前登录账号：小红书未登录或页面没加载完，'
-                    '请在本次弹出的浏览器窗口里确认已登录后重试')
+                    '请在浏览器窗口里确认已登录后重试')
 
             page.goto(PROFILE_URL.format(uid=me_id), wait_until='domcontentloaded',
                       timeout=timeout_ms)

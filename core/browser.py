@@ -39,10 +39,24 @@ SCROLL_JS = """
 
 DEFAULT_VIEWPORT = {'width': 1440, 'height': 900}
 
+# ---------------- 窗口层级约定（已移除 / 已禁用的调用） ----------------
+#   - context.new_page()：Chromium 走 Target.createTarget 默认
+#     background=false，前台创建标签会激活浏览器窗口并抢系统焦点。
+#     已全部替换为 new_background_page()，代码里不再有任何直接调用。
+#   - page.bring_to_front() / Target.activateTarget / 自动切换标签页：
+#     未使用，禁止引入。
+#   - 任何 OS 层的 SetForegroundWindow / ShowWindow / 置顶 / 弹窗唤起：
+#     未使用；窗口层级只在用户自己切换时改变。
+#   - 有头窗口是否出现仅由用户配置的 headless=false 决定（扫码登录用），
+#     应用不主动唤起、激活或置前窗口；headless=true 时完全没有窗口。
+
 
 def launch_context(playwright, profile_dir, headless, channel=None, proxy=None,
                    viewport=None, user_agent=USER_AGENT):
-    """启动持久化上下文；指定通道不可用时回退到内置 Chromium"""
+    """启动持久化上下文；指定通道不可用时回退到内置 Chromium
+
+    这里只按配置启动浏览器，不做任何窗口激活 / 置前动作（见上面的约定）。
+    """
     kwargs = {
         'headless': headless,
         'viewport': viewport or dict(DEFAULT_VIEWPORT),
@@ -67,6 +81,39 @@ def launch_context(playwright, profile_dir, headless, channel=None, proxy=None,
             raise
         print('  浏览器通道 {} 不可用（{}），回退内置 Chromium'.format(channel, error))
         return _create(None)
+
+
+def new_background_page(context):
+    """后台创建标签页（唯一允许的建标签入口）
+
+    已禁用 context.new_page()：它对应 Chromium 的前台创建
+    （Target.createTarget 默认 background=false），有头模式下每建一个标签
+    就激活一次窗口、抢一次系统焦点。这里用 browser 级 CDP 会话显式指定
+    background=true，Playwright 仍会把新标签纳入 context.pages，goto、
+    事件监听与 close 等其余行为完全不变；窗口层级只在用户切换时改变。
+
+    Returns:
+        Page|None: CDP 不可用或超时时返回 None，调用方跳过该次操作；
+                   绝不退回 context.new_page() 等前台创建方式。
+    """
+    session = None
+    try:
+        owner = context.browser
+        if owner is None:
+            return None
+        session = owner.new_browser_cdp_session()
+        with context.expect_page(timeout=5000) as info:
+            session.send('Target.createTarget',
+                         {'url': 'about:blank', 'background': True})
+        return info.value
+    except Exception:
+        return None
+    finally:
+        if session is not None:
+            try:
+                session.detach()
+            except Exception:
+                pass
 
 
 def scroll_step(page, selectors=(), step=2400):
@@ -154,7 +201,7 @@ def login_state(page, cookie_names_required, modal_selector=''):
 
 def wait_for_login(page, seconds, cookie_names_required, modal_selector='',
                    poll_ms=2000, should_stop=None, on_progress=None,
-                   verbose=True, required_label='sessionid'):
+                   verbose=True, required_label='登录凭据'):
     """
     未登录时阻塞等待人工登录
 
@@ -179,7 +226,7 @@ def wait_for_login(page, seconds, cookie_names_required, modal_selector='',
 
     say('检测到未登录（{}），最多等待 {} 秒'.format(
         '登录弹窗已出现' if modal else 'Cookie 里没有 {}'.format(required_label), seconds))
-    say('注意：必须在这个自动弹出的浏览器窗口里登录，你平时用的浏览器登录无效')
+    say('注意：必须在这个浏览器窗口里登录（请手动切换过去），你平时用的浏览器登录无效')
 
     waited = 0
     while waited < seconds * 1000:

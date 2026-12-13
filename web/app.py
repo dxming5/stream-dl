@@ -233,7 +233,11 @@ def create_app():
     def api_following():
         """读取本机已登录账号的关注列表；只返回清单，不触发下载"""
         payload = request.get_json(silent=True) or {}
-        platform_key = (payload.get('platform') or 'douyin').strip()
+        # 缺省平台由注册表里第一个支持关注列表的平台给出，路由不写死平台 key
+        default_platform = next(
+            (p.key for p in registry.all_platforms()
+             if getattr(p, 'supports_following', False)), '')
+        platform_key = (payload.get('platform') or default_platform).strip()
         platform = registry.get(platform_key)
         if platform is None:
             return jsonify({'error': '无法识别的平台'}), 400

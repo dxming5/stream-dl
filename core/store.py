@@ -21,8 +21,9 @@ from pypinyin import lazy_pinyin
 from core import paths
 from core.utils import append_list_txt, make_txt, read_txt, rm_dir
 
-# 记录文件名（即平台用户 ID）允许的字符：抖音 sec_user_id / 微博数字 uid /
-# 小红书 user_id 都落在其中；同时挡住路径分隔符与 .. 这类非法文件名
+# 博主目录名后缀（uid）的通用安全字符集：字母、数字、下划线、连字符；
+# 同时挡住路径分隔符、空白与 .. 这类非法文件名。这是磁盘布局的约束，不由
+# 具体平台决定；平台 uid 若含其它字符，应由平台自行规范化（见 Platform.normalize_uid）。
 UID_RE = re.compile(r'^[A-Za-z0-9_-]{1,128}$')
 
 

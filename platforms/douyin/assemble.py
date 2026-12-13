@@ -16,6 +16,21 @@ KEY = 'douyin'
 
 ID_RECORD_LABEL = '抖音作品'
 
+# 作品类型码是本平台专属语义，默认值留在适配层，不进公用层的配置默认值
+DEFAULT_IMAGE_TYPES = (68,)
+DEFAULT_VIDEO_TYPES = (0, 51, 55, 61, 66)
+
+
+def _types(option, fallback):
+    """读本平台配置段里的整数列表；缺省或非法时用平台自己的默认值"""
+    raw = config.platform_option(KEY, option)
+    if not raw:
+        return fallback
+    try:
+        return tuple(int(part.strip()) for part in raw.split(',') if part.strip())
+    except ValueError:
+        return fallback
+
 
 def headers():
     """下载请求头：公共头 + 平台段里的 referer / accept"""
@@ -69,9 +84,8 @@ def collect(result):
             unknown_items 为 [(作品 ID, 类型标签)]，逐篇提示用；
             dropped_authors 为「作者昵称 -> 条数」，只用于日志提示
     """
-    values = config.platform_settings(KEY)
-    image_types = values.get('image_types') or ()
-    video_types = values.get('video_types') or ()
+    image_types = _types('image_types', DEFAULT_IMAGE_TYPES)
+    video_types = _types('video_types', DEFAULT_VIDEO_TYPES)
 
     # 昵称基准是本次任务已登记的目标博主（编排层已 activate）；抓取结果里的
     # 昵称只作兜底，不能反过来盖掉目录名——一次任务只认一个昵称

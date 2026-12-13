@@ -6,8 +6,8 @@
 具体平台在 platforms/__init__.py 里调用 register() 注册。
 
 平台实例需提供（见 platforms/base.py）：
-    key        平台标识，同时作为下载根下的目录名（douyin / xiaohongshu）
-    label      界面显示名（抖音 / 小红书）
+    key        平台标识，同时作为下载根下的目录名
+    label      界面显示名
     match(url) 判断链接属于该平台
 """
 

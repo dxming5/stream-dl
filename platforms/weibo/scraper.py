@@ -458,7 +458,7 @@ def ensure_login(page, profile_dir, options, on_progress=None,
         emit('未登录且未配置等待时间（wait_login_seconds=0），无法继续')
         return False
 
-    emit('请在这个自动弹出的浏览器窗口扫码登录（最多等待 {} 秒）；'
+    emit('请在这个浏览器窗口扫码登录（需手动切换过去，最多等待 {} 秒）；'
          '你平时用的浏览器登录无效'.format(wait_login))
 
     waited = 0
@@ -596,7 +596,11 @@ def fetch_user_posts(target, options=None, since_ts=None,
             playwright, profile_dir, headless,
             channel=channel, proxy=proxy)
         try:
-            page = context.pages[0] if context.pages else context.new_page()
+            # 已禁用 context.new_page()：兜底也只走后台创建，不激活窗口
+            page = (context.pages[0] if context.pages
+                    else browser.new_background_page(context))
+            if page is None:
+                raise RuntimeError('无法创建后台标签页：浏览器上下文无可用页面')
             page.goto(user_url, wait_until='domcontentloaded', timeout=timeout_ms)
             emit({'stage': 'scrape', 'pages': 0, 'count': 0,
                   'message': '已打开微博主页，检查登录状态…'})
@@ -609,7 +613,7 @@ def fetch_user_posts(target, options=None, since_ts=None,
                     stopped = True
                 else:
                     raise RuntimeError(
-                        '未登录微博：请在弹出的浏览器窗口扫码登录后重试'
+                        '未登录微博：请在浏览器窗口扫码登录后重试'
                         '（登录态保存在 {}，首次使用需把 headless 设为 false）'.format(
                             profile_dir))
             else:
@@ -836,7 +840,11 @@ def fetch_following(options=None, on_progress=None, should_stop=None, verbose=Fa
             playwright, profile_dir, headless,
             channel=channel, proxy=proxy)
         try:
-            page = context.pages[0] if context.pages else context.new_page()
+            # 已禁用 context.new_page()：兜底也只走后台创建，不激活窗口
+            page = (context.pages[0] if context.pages
+                    else browser.new_background_page(context))
+            if page is None:
+                raise RuntimeError('无法创建后台标签页：浏览器上下文无可用页面')
             page.goto(HOME_URL, wait_until='domcontentloaded', timeout=timeout_ms)
 
             # 关注列表只对登录账号可见：先确保登录（失败绝不继续）
@@ -847,7 +855,7 @@ def fetch_following(options=None, on_progress=None, should_stop=None, verbose=Fa
                     return {'owner': '', 'users': [], 'pages': 0, 'total': 0,
                             'cancelled': True}
                 raise RuntimeError(
-                    '未登录微博：请在弹出的浏览器窗口扫码登录后重试'
+                    '未登录微博：请在浏览器窗口扫码登录后重试'
                     '（登录态保存在 {}，首次使用需把 headless 设为 false）'.format(
                         profile_dir))
 

@@ -29,8 +29,9 @@ class Platform(object):
 
     可选：
         headers()      下载用的请求头
-        post_process   落盘后的处理（如 HEIC 转 JPG）
+        post_process   落盘后的处理
         options()      该平台的抓取参数
+        normalize_uid  把平台用户 ID 规范化成目录名可用形式
         supports_following / following()
                        抓当前登录账号的关注列表（只出链接，不下载）
     """
@@ -63,6 +64,10 @@ class Platform(object):
              'nickname': 本页能拿到的博主昵称（可空）,
              'user_id': 平台用户 ID,
              'user_url': 主页链接}
+        数据逐条到达而非整页到达时，可另带两个中立协议标志：
+            stream=True     本条只下载，成功篇 ID 先按页暂存；
+            stream_end=True 该页条目已全部到达，统一落盘暂存的 ID。
+        两者由平台在 page 里声明，编排层不判断平台类型。
         抓取器必须自己吞掉 on_page 的异常，绝不能把异常抛回翻页逻辑。
         """
         raise NotImplementedError
@@ -74,7 +79,7 @@ class Platform(object):
             tuple: (entries, extra, dropped)
                 entries 可下载条目，原样交给 build_job；
                 extra   可选 dict，两项都可省：
-                          notices  本页要逐条提示的跳过原因（如抖音未知类型），
+                          notices  本页要逐条提示的跳过原因，
                                    一条一个字符串，原样进界面日志；
                           skipped  本页正常跳过的篇数，只累加、不打印
                 dropped 作者与目标博主不一致被丢弃的统计，只用于日志提示
@@ -93,6 +98,14 @@ class Platform(object):
         raise NotImplementedError
 
     # ---------------- 可选 ----------------
+
+    def normalize_uid(self, uid):
+        """平台用户 ID 规范化；默认只去首尾空白
+
+        博主目录名后缀只允许字母、数字、下划线与连字符；平台 uid 若含
+        其它字符，应覆盖本方法做规范化，避免登记时退化成按昵称建目录。
+        """
+        return (uid or '').strip()
 
     def headers(self):
         """下载请求头；默认用配置里的公共头"""

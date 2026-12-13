@@ -34,7 +34,7 @@ from core.utils import make_dir, safe_name
 
 RECORD_NAME = 'author.json'          # 博主记录文件：uid / 昵称 / 主页链接 / 粉丝数
 UID_SEP = ' uid='                    # 目录名里的 uid 分隔：<昵称> uid=<uid>
-ID_RECORD_NAME = 'downloaded_ids.txt'   # 已下载篇 ID：一行一个，三平台通用
+ID_RECORD_NAME = 'downloaded_ids.txt'   # 已下载篇 ID：一行一个，各平台通用
 VIDEO_DIR_NAME = 'video'
 PICTURE_DIR_NAME = 'picture'
 PREVIEW_DIR_NAME = '.preview'        # 预览图子目录：video/ 与 picture/ 下同名

@@ -1,15 +1,13 @@
 # -*- coding: utf-8 -*-
 """
 Web 入口模块
-启动本地 Flask 服务并自动打开浏览器
+启动本地 Flask 服务；浏览器页面由用户自行打开
 
 用法：
     python web_app.py
 """
 
 import socket
-import threading
-import webbrowser
 
 from core import config
 from core.utils import configure_encoding
@@ -32,7 +30,7 @@ def find_free_port(host, start, span=None):
 
 
 def main():
-    """启动服务并打开浏览器"""
+    """启动服务；只打印地址，不自动打开浏览器"""
     configure_encoding()
 
     try:
@@ -45,9 +43,10 @@ def main():
     url = 'http://{}:{}'.format(config.HOST, port)
 
     print('  下载目录：{}'.format(config.CONFIGURED_DOWNLOAD_DIR))
-    print('  Web 地址：{}  （Ctrl+C 退出）'.format(url))
+    print('  Web 地址：{}  （Ctrl+C 退出，请手动在浏览器打开）'.format(url))
 
-    threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    # 已移除 threading.Timer(1.0, lambda: webbrowser.open(url)).start()：
+    # 自动打开浏览器会唤起/激活浏览器窗口并把系统焦点带到最前。
     app.run(host=config.HOST, port=port, threaded=True, debug=False, use_reloader=False)
 
 

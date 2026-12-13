@@ -453,7 +453,11 @@ def fetch_user_awemes(sec_user_id, options=None, since_ts=None,
             playwright, profile_dir, headless,
             channel=channel, proxy=proxy)
         try:
-            page = context.pages[0] if context.pages else context.new_page()
+            # 已禁用 context.new_page()：兜底也只走后台创建，不激活窗口
+            page = (context.pages[0] if context.pages
+                    else browser.new_background_page(context))
+            if page is None:
+                raise RuntimeError('无法创建后台标签页：浏览器上下文无可用页面')
             page.on('response', on_response)
             page.on('request', on_request)
             page.on('requestfinished', on_request_done)
@@ -852,7 +856,11 @@ def fetch_following(options=None, on_progress=None, should_stop=None, verbose=Fa
             playwright, profile_dir, headless,
             channel=channel, proxy=proxy)
         try:
-            page = context.pages[0] if context.pages else context.new_page()
+            # 已禁用 context.new_page()：兜底也只走后台创建，不激活窗口
+            page = (context.pages[0] if context.pages
+                    else browser.new_background_page(context))
+            if page is None:
+                raise RuntimeError('无法创建后台标签页：浏览器上下文无可用页面')
             page.on('response', on_response)
             page.on('request', on_request)
             page.on('requestfinished', on_request_done)
@@ -872,7 +880,7 @@ def fetch_following(options=None, on_progress=None, should_stop=None, verbose=Fa
             if not logged:
                 raise RuntimeError(
                     '未登录抖音：请把 [platforms.douyin] 的 headless 设为 false 后重启，'
-                    '在弹出的窗口里扫码登录（登录态保存在 {}）'.format(profile_dir))
+                    '在浏览器窗口里扫码登录（登录态保存在 {}）'.format(profile_dir))
 
             page.goto(SELF_FOLLOWING_URL, wait_until='domcontentloaded',
                       timeout=timeout_ms)

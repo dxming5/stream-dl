@@ -10,7 +10,7 @@
     fetch_all      本页条目一次性交给下载层，workers=1 强制串行
     flush_batch    len(jobs) + 1：本页成功篇 ID 只在页末统一落盘一次
 
-逐条到达的平台（如小红书）用 stream=True 把每条详情交给 handle_page：
+数据逐条到达而非整页到达的平台，可用 stream=True 把每条详情交给 handle_page：
 下载仍逐条串行，成功 ID 先按页暂存，收到 stream_end=True 才统一落盘一次。
 
 异常分层：单链接/单篇失败只记入 failures 并继续后续条目，单页异常只记入
