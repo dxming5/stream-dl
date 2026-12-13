@@ -6,13 +6,13 @@
 
 **使用体验**
 
-- **浏览器图形界面**：本地启动 Web 服务并自动打开浏览器（默认 `http://127.0.0.1:5000`），粘贴链接即可抓取下载，无需命令行
-- **多平台合一**：抖音、小红书、微博共用一套界面与目录结构，博主列表按平台分组，可用下拉框筛选；新增平台只需补平台实现
+- **浏览器图形界面**：本地启动 Web 服务（默认 `http://127.0.0.1:5000`，控制台打印实际地址，手动在浏览器打开），粘贴链接即可抓取下载，无需命令行
+- **多平台合一**：抖音、小红书、微博共用一套界面与目录结构，博主列表按平台分组，可用下拉框筛选、按昵称搜索；新增平台只需补平台实现
 - **多链接批量抓取**：输入框支持一次粘贴多个链接（换行、空格、中英文逗号/分号/顿号都可分隔），自动去重后串行执行，单条失败不影响后续
 - **一键更新**：抓取过的博主会记住主页链接，之后点「更新」即可增量补全；也可按平台批量更新全部博主
 - **关注列表批量下载**：读取本机已登录账号的关注列表，勾选想下的博主后一次性加入队列（当前支持抖音、小红书、微博）
 - **作品预览**：点击博主行即可在右侧预览，默认显示图片，可切到视频；支持缩略图懒加载、视频封面取帧、大图/视频灯箱（键盘 `←` `→` 切换、`Esc` 关闭）
-- **任务实时反馈**：界面计数实时显示抓取页数与累计条数，日志每下一个文件打一行「正在下载 …」并给出收尾汇总，失败列表（可一键复制失败 URL）实时刷新，任务可随时取消
+- **任务实时反馈**：日志实时追加，每下一个文件打一行 `下载 <博主名 - > 文件名`，结束时给出成功/失败汇总；失败清单（可一键复制失败 URL）在任务结束时展示；任务可随时取消
 
 **下载质量与可靠性**
 
@@ -35,17 +35,21 @@
 ## 目录结构
 
 ```
-BatchDownloadTool/
-├── web_app.py                 # 程序入口（寻找空闲端口、启动 Web 服务并打开浏览器）
+stream-dl/
+├── web_app.py                 # 程序入口（寻找空闲端口、启动 Web 服务并打印地址）
 ├── conf/
-│   └── config.ini             # 统一配置文件（带注释，全部可配置参数）
+│   ├── config.ini             # 公共配置（下载、网络、Web、平台通用参数）
+│   ├── douyin.ini             # 抖音专属配置
+│   ├── xiaohongshu.ini        # 小红书专属配置
+│   └── weibo.ini              # 微博专属配置
 ├── core/                      # 公用层：与平台无关的机制
-│   ├── config.py              # 配置读取（固定读 conf/config.ini，按平台分段）
+│   ├── config.py              # 配置读取（公共配置 + 平台专属配置合并）
 │   ├── task.py                # 任务状态、日志、失败清单、取消
 │   ├── pipeline.py            # 编排：认平台 → 逐页抓取并下载 → 收尾
 │   ├── pageflow.py            # 页流水线：本页逐篇提取 + 串行下载 + 失败汇总
 │   ├── registry.py            # 平台注册表（key / 显示名 / 链接识别）
-│   ├── store.py               # 磁盘布局（博主对象）、去重记录、主页链接
+│   ├── paths.py               # 磁盘布局（博主目录、video/picture、.preview、.part 路径）
+│   ├── store.py               # 博主身份与记录（author.json / downloaded_ids.txt）、列表拼音排序
 │   ├── browser.py             # 通用浏览器能力（启动、滚动、登录态、登录等待）
 │   ├── downloader.py          # 单地址下载（重试、格式探测、.part 与最终文件同目录）+ 按篇调度
 │   └── utils.py               # 编码、文本读写、目录与文件名工具
@@ -75,6 +79,9 @@ BatchDownloadTool/
 │   ├── douyin/                # 抖音的浏览器数据目录
 │   ├── xiaohongshu/           # 小红书的浏览器数据目录
 │   └── weibo/                 # 微博的浏览器数据目录（新增平台同样在下面建目录）
+├── package/                   # 打包脚本（PyInstaller onedir + 内置 Chromium）
+│   ├── build.ps1              # PowerShell 打包入口（-InstallDeps / -Fresh 等参数）
+│   └── build.bat              # 双击运行的包装脚本
 ├── requirements.txt           # 依赖清单
 └── README.md                  # 说明文档
 ```
@@ -122,10 +129,18 @@ playwright install chromium      # 一键抓取需要，下载浏览器内核
 python web_app.py
 ```
 
-启动后控制台会打印实际下载目录与 Web 地址，并自动打开浏览器（端口被占用时按 `port_range` 向后顺延）。
+启动后控制台会打印实际下载目录与 Web 地址，手动在浏览器中打开该地址即可（端口被占用时按 `port_range` 向后顺延）。
 
 - 缺少 Flask 时启动直接提示安装依赖
 - 未安装 Playwright 时界面仍可浏览已下载内容，但「下载」「更新」按钮会被禁用
+
+### 打包成可执行文件（可选）
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\package\build.ps1 -InstallDeps
+```
+
+产物在 `package\stream-dl\`：`stream-dl.exe` + 可编辑的 `conf\` 与 `static\` + 内置 Chromium。常用参数：`-Fresh` 先清空旧产物与构建目录（其中的 `.pw_profile` 登录态一并删除）、`-NoBrowsers` 不内置内核（目标机需自备 Playwright 浏览器或改用 `msedge` 通道）、`-DownloadDir "D:/视频/"` 预写产物里的下载目录、`-KeepWork` 保留 PyInstaller 中间目录。
 
 ## 使用说明
 
@@ -136,7 +151,7 @@ python web_app.py
 1. 标题右侧下拉框选「链接下载」，粘贴博主主页链接（可一次粘贴多个，每行一个；也可用空格/中英文逗号/分号/顿号分隔，自动去重）
 2. 选择「全部作品」或「最近一个月」
 3. 点「下载」，或按 `Ctrl/⌘ + Enter` 提交
-4. 抓取页数与累计条数在界面计数里实时更新（不逐页刷日志）；下载时每下一个文件打一行「正在下载 …」；发现下载失败时展开「下载失败」列表，可一键复制失败 URL
+4. 日志框实时追加：每下一个文件一行 `下载 <博主名 - > 文件名`，不逐页打印「第 N 页」；任务结束时在「下载失败」列表汇总失败明细，可一键复制失败 URL
 
 支持三种链接：
 
@@ -148,19 +163,19 @@ python web_app.py
 
 ### 博主预览
 
-- 博主列表按平台分组，顶部下拉框可按平台筛选，选中博主行会高亮
+- 博主列表按平台分组、按昵称拼音排序，顶部下拉框可按平台筛选、搜索框可按昵称实时过滤，选中博主行会高亮
 - 点击博主行打开预览，默认「图片」，可在顶部切到「视频」，也可点「刷新」重新读取
 - 图片缩略图按需生成并存入 `picture/.preview/`；视频封面由前端取首帧后回存 `video/.preview/`，下次直接复用
 - 点缩略图进入灯箱：图片按原图加载，视频自动播放（初始音量 20%），支持 `←` `→` 切换、`Esc` 关闭，鼠标移到左右边缘出现切换按钮
 
 ### 一键更新
 
-抓取成功后，程序会把 uid、昵称、主页链接与粉丝数写入 `{download_dir}/{平台 key}/{昵称} uid={uid}/author.json`。之后在「博主管理」里点该博主的「更新」，就会直接读这个文件里的链接重新抓取，不用再粘贴：
+程序一拿到主页信息（uid、昵称、主页链接、粉丝数）就写入 `{download_dir}/{平台 key}/{昵称} uid={uid}/author.json`，不必等抓取结束（中途取消也会留下记录）。之后在「博主管理」里点该博主的「更新」，就会直接读这个文件里的链接重新抓取，不用再粘贴：
 
 - 更新按「全部作品」抓取，能补上历史漏项
 - 已下载的作品由 `downloaded_ids.txt` 里的作品 ID（抖音 `aweme_id` / 小红书 `note_id` / 微博 `mblog_id`）跳过，只下载新增内容
 - 小红书会在**抓取阶段**就排除已下载的笔记（按主页链接里的 `user_id` 反查，连详情页都不打开）；抖音与微博由下载层在下载阶段按篇 ID 统一跳过
-- 每页抓完立即下载本页，下载时每个文件打一行「正在下载 {文件名}」；已下载的篇整篇跳过
+- 每页抓完立即下载本页，下载时每个文件打一行 `下载 <博主名 - > 文件名`；已下载的篇整篇跳过
 - 目录里没有 `author.json`（例如手动拷入的目录）时按钮为禁用状态，重新粘贴一次链接抓取即可生成
 
 ### 批量更新
@@ -173,10 +188,10 @@ python web_app.py
 
 ### 关注列表批量下载
 
-「下载」卡片标题右侧的下拉框可切换两种下载方式：**链接下载**（粘贴主页链接）和**关注列表下载**。后者由「获取我的关注」读取本机浏览器数据目录里**已登录账号**的关注列表（当前支持抖音、小红书、微博，不支持的平台不会出现在模式下拉里）：
+「下载」卡片标题右侧的下拉框可切换两种下载方式：**链接下载**（粘贴主页链接）和**关注列表下载**。后者由「获取我的关注」读取本机浏览器数据目录里**已登录账号**的关注列表（当前抖音、小红书、微博都支持；「获取我的关注」旁的平台下拉只列出支持关注列表的平台，一个都没有时整行隐藏、「关注列表下载」不可选）：
 
-- 关注列表只读取博主链接，不下载任何内容；抓完点「关注列表（N）」展开浮层勾选（浮层绝对定位，不占页面高度），再点同一个「下载」按钮入队
-- 已下载过的博主标「已下载」且默认不勾，避免重复排队；「全选」只作用于清单里的博主
+- 关注列表只读取博主链接，不下载任何内容；抓完会自动展开「关注列表（N）」浮层，勾选后再点同一个「下载」按钮入队（浮层绝对定位，不占页面高度）
+- 已下载过的博主标「已下载」且默认不勾，避免重复排队；「全选」作用于当前清单全部条目（已下载的也会被勾上，可手动取消）
 - 入队后复用批量抓取：逐位博主串行执行，单条失败不中断，结束时汇总「已完成 N 位，失败 M 位」
 - 抓取范围按上方的「全部作品 / 最近一个月」执行；已下载的作品仍由 `downloaded_ids.txt` 去重
 - 关注列表只有登录后才可见：首次使用需把对应平台段的 `headless` 改为 `false` 扫码登录
@@ -186,13 +201,13 @@ python web_app.py
 
 ## 抓取说明（通用）
 
-- 登录态按平台隔离，统一放在 `.pw_profile/` 下的平台子目录（可用 `conf/config.ini` 对应平台段的 `profile_dir` 改），**每个平台只需扫码登录一次**，之后无头运行即可
+- 登录态按平台隔离，统一放在 `.pw_profile/` 下的平台子目录（可用 `conf/config.ini` 的 `[platform.common] profile_dir` 统改，或用各平台配置文件单独指定），**每个平台只需扫码登录一次**，之后无头运行即可
 - 首次使用或登录失效时，程序会等待最多 `wait_login_seconds` 秒（默认 180），期间在弹出的浏览器窗口里扫码；`headless = true` 时窗口不可见，首次登录需先改成 `false`
 - 登录态只认程序自己的浏览器数据目录（自己平时浏览器里的登录**无效**）；微博还会以接口返回的 `data.login` 复核
 - 同一时刻只允许一个任务；抓取与下载交替串行：每抓完一页就下载本页，本页处理完才翻下一页，篇与篇、篇内多个媒体地址逐个下载（不启用线程池）
 - 抓取范围选「最近一个月」时，连续遇到 12 条早于截止时间的作品就提前停止翻页
 - 作者与目标博主不一致的作品（合作、改名、接口异常）会被丢弃，并在日志汇总提示，保证一次任务只对应一个博主目录
-- 未知 `aweme_type` 的作品会被跳过并逐篇打印（`跳过未知类型 99 的作品 7301…`），需要下载时把它加进 `conf/config.ini` 的 `[platforms.douyin]` 下 `image_types` / `video_types` 后重跑
+- 未知 `aweme_type` 的作品会被跳过并逐篇打印（`跳过未知类型 99 的作品 7301…`），需要下载时把它加进 `conf/douyin.ini` 的 `[platforms.douyin]` 下 `image_types` / `video_types` 后重跑
 
 ## 抖音说明
 
@@ -233,25 +248,33 @@ python web_app.py
 - Cookie 失效或触发风控时接口返回 `ok=0`，程序会直接报错提示重新登录，不会静默返回「没有内容」；但翻到最后一页时接口同样返回 `ok=0`（`msg` 为「这里还没有内容」），这属于正常的结束信号，按抓取完成处理、不报错；抓完第一页还会复核一次登录态，中途掉登录同样中止，不下载残缺数据
 - 每抓完一页就下载本页，一页处理完才翻下一页
 - 去重按微博 ID（`mblog_id`）：一条微博的全部媒体成功才记录，任一个失败则整条不记录，下次整条重下，与抖音、小红书一致
-- 翻页上限复用 `[platforms.default]` 的 `max_scroll`（微博按「翻页次数」使用，每页约 10 条），防止接口异常时死循环；选「最近一个月」时翻到时间边界会提前停止
+- 翻页上限复用 `[platform.common]` 的 `max_scroll`（微博按「翻页次数」使用，每页约 10 条），防止接口异常时死循环；选「最近一个月」时翻到时间边界会提前停止
 
 ## 配置说明
 
-所有可配置参数集中在 `conf/config.ini`，以 `#` 或 `;` 开头的行是注释。`conf/config.ini` 必须存在（缺失或仍留在项目根时程序会给出明确提示）。**修改配置后需重启程序生效，界面不支持修改配置。**
+配置按职责分文件存放，均为 INI 格式，以 `#` 或 `;` 开头的行是注释。**修改配置后需重启程序生效，界面不支持修改配置。**
 
-### 下载与网络
+| 文件 | 职责 |
+|---|---|
+| `conf/config.ini` | 公共配置：下载、网络、Web、所有平台共用的抓取参数（`[platform.common]`） |
+| `conf/<平台 key>.ini` | 平台专属配置：只放该平台独有的参数，文件内只允许 `[platforms.<平台 key>]` 一个段 |
+
+`conf/config.ini` 必须存在（缺失或仍留在项目根时程序会给出明确提示）。平台文件可以缺省，缺省时该平台全部使用公共参数与代码内默认值；文件名的平台 key 必须与段名一致（`douyin.ini` ↔ `[platforms.douyin]`），公共配置里不允许出现 `[platforms.<平台>]` 段，出现时程序会提示应移到哪个文件。
+
+> 旧版的公共抓取参数段 `[platforms.default]` 已改名为 `[platform.common]`，且不兼容旧名：配置里仍写 `[platforms.default]` 时，程序会把它当成平台专属段并提示移到 `conf/default.ini`。从旧版本升级时请手动改段名。
+
+### 下载与网络（`conf/config.ini`）
 
 | 段 | 参数 | 仓库内默认值 | 说明 |
 |---|---|---|---|
 | `[download]` | `download_dir` | `F:/图片/` | 下载根目录；不存在会自动创建，创建失败报错退出；相对路径按启动时的工作目录解析，建议写绝对路径 |
 | `[download]` | `timeout` | `30` | 单个 URL 的下载超时（秒） |
 | `[download]` | `max_retry` | `3` | 下载失败后的重试次数（最多尝试 `max_retry + 1` 次） |
-| `[download]` | `workers` | `1` | **已废弃**：流水线全程串行下载，不再读取该项；保留仅为兼容旧配置 |
-| `[download]` | `interval` | `0.5,1.5` | 每篇下载完成后到下一篇之间的随机间隔（秒），格式 `最小值,最大值`；`0,0` 表示不等待 |
+| `[download]` | `interval` | `0,0` | 每篇下载完成后到下一篇之间的随机间隔（秒），格式 `最小值,最大值`；`0,0` 表示不等待 |
 | `[network]` | `verify_ssl` | `false` | `false` 表示忽略 SSL 证书校验（抖音站点通常需要） |
 | `[network.header]` | `User-Agent` / `Accept` | 浏览器标识 | 下载请求的公共头；各平台用自己的 `referer` / `accept` 覆盖 |
 
-### Web 服务
+### Web 服务（`conf/config.ini`）
 
 | 参数 | 默认值 | 说明 |
 |---|---|---|
@@ -260,9 +283,9 @@ python web_app.py
 | `port_range` | `10` | 顺延查找的端口数量 |
 | `title` | `批量下载器` | 浏览器标签标题 |
 
-### 平台抓取参数
+### 平台通用抓取参数（`conf/config.ini` 的 `[platform.common]`）
 
-`[platforms.default]` 是所有平台共用的抓取参数；平台段没写的项都从这里取，平台段写了则覆盖。取值顺序为「平台段 → `[platforms.default]` → 代码内默认值」。
+`[platform.common]` 是所有平台共用的抓取参数；平台文件没写的项都从这里取，平台文件写了则覆盖。取值顺序为「平台文件 → `[platform.common]` → 代码内默认值」。
 
 | 参数 | 默认值 | 说明 |
 |---|---|---|
@@ -281,16 +304,18 @@ python web_app.py
 | `proxy` | 空 | 代理地址，如 `http://127.0.0.1:7890`；留空不使用 |
 | `timeout_ms` | `30000` | 页面加载超时（毫秒） |
 
-### 平台专属参数
+### 平台专属参数（`conf/<平台 key>.ini`）
 
-| 段 | 参数 | 默认值 | 说明 |
+每个平台文件只放该平台独有的参数，其余参数一律从公共配置读取。
+
+| 文件 | 参数 | 默认值 | 说明 |
 |---|---|---|---|
-| `[platforms.douyin]` | `referer` | `https://www.douyin.com/` | 下载请求的 Referer |
-| `[platforms.douyin]` | `image_types` | `68` | 判定为图片的 `aweme_type`，逗号分隔 |
-| `[platforms.douyin]` | `video_types` | `0,51,55,61,66` | 判定为视频的 `aweme_type`，逗号分隔 |
-| `[platforms.xiaohongshu]` | `referer` | `https://www.xiaohongshu.com/` | 下载请求的 Referer |
-| `[platforms.xiaohongshu]` | `accept` | `*/*` | 图片 CDN 要求的 Accept |
-| `[platforms.weibo]` | `referer` | `https://m.weibo.cn/` | 图片与视频下载的 Referer（图片 403 时可改 `https://weibo.com/`） |
+| `douyin.ini` | `referer` | `https://www.douyin.com/` | 下载请求的 Referer |
+| `douyin.ini` | `image_types` | `68` | 判定为图片的 `aweme_type`，逗号分隔 |
+| `douyin.ini` | `video_types` | `0,51,55,61,66` | 判定为视频的 `aweme_type`，逗号分隔 |
+| `xiaohongshu.ini` | `referer` | `https://www.xiaohongshu.com/` | 下载请求的 Referer |
+| `xiaohongshu.ini` | `accept` | `*/*` | 图片 CDN 要求的 Accept |
+| `weibo.ini` | `referer` | `https://m.weibo.cn/` | 图片与视频下载的 Referer（图片 403 时可改 `https://weibo.com/`） |
 
 ## 环境依赖
 
@@ -299,6 +324,7 @@ python web_app.py
 - **Pillow ≥ 9.0**（缩略图生成）
 - **Playwright ≥ 1.40**（一键抓取必需，未安装时抓取入口不可用）
 - **pillow-heif ≥ 0.10.0**（小红书 HEIC 图片转 JPG；未安装时保留原文件，不影响其他功能）
+- **pypinyin ≥ 0.49**（博主列表按昵称拼音排序；启动时必需）
 
 安装依赖：
 
@@ -317,18 +343,18 @@ playwright install chromium      # 一键抓取需要，下载浏览器内核
 
 | 模块 | 职责 |
 |---|---|
-| `web_app.py` | 程序入口：寻找空闲端口、启动 Flask、自动打开浏览器 |
-| `core/config.py` | 配置读取（固定读 `conf/config.ini`，按平台分段并合并默认值） |
+| `web_app.py` | 程序入口：寻找空闲端口、启动 Flask、打印下载目录与访问地址（浏览器需手动打开） |
+| `core/config.py` | 配置读取（公共配置 `conf/config.ini` + 平台配置 `conf/<平台 key>.ini`，合并默认值） |
 | `core/task.py` | 任务状态、日志、失败清单、取消、快照；不再有下载进度（无 `percent` / `done` / `total`） |
 | `core/pipeline.py` | 编排：认平台 → 逐页抓取并下载（页回调交给 `PageFlow`）→ 收尾；关注列表走独立的 `run_following()` |
 | `core/pageflow.py` | 页流水线：本页 `collect_page` → 逐篇 `build_job` → `fetch_all(workers=1)` 串行下载 → 页末统一记 ID；单链接/单篇失败进失败清单，单页异常只留档，绝不对抓取器抛出 |
 | `core/registry.py` | 平台注册表（key、显示名、链接识别） |
 | `core/paths.py` | 磁盘布局的唯一出处：下载根、平台目录、博主目录名（`{昵称} uid={uid}`）、`author.json` 记录文件、`video/`、`picture/` 与两者的 `.preview/`、临时（`.part`）与最终落盘路径、预览图路径、相对/绝对互转、越界校验、博主目录判定 |
-| `core/store.py` | 博主身份与记录：`Blogger` 持平台 key + 目录名（含 uid 后缀），读写 `author.json`（uid / 昵称 / 主页链接 / 粉丝数）与 `downloaded_ids.txt`，`attach()` 按 uid 认领目录并按需改名；另有「当前任务目标」（`activate` / `clear`）供下载层与平台层取博主名、ID 与路径 |
+| `core/store.py` | 博主身份与记录：`Blogger` 持平台 key + 目录名（含 uid 后缀），读写 `author.json`（uid / 昵称 / 主页链接 / 粉丝数）与 `downloaded_ids.txt`，`attach()` 按 uid 认领目录并按需改名，`platform_bloggers()` 按昵称拼音排序；另有「当前任务目标」（`activate` / `clear`）供下载层与平台层取博主名、ID 与路径 |
 | `core/browser.py` | 通用浏览器能力（持久化上下文、滚动、登录态判断、登录等待、响应 JSON） |
 | `core/downloader.py` | 时间戳转文件名前缀、单地址下载（重试、清理半成品、扩展名探测）与按篇调度 `fetch_all`；落盘路径向 `store` / `paths` 要，不拼目录 |
 | `core/utils.py` | UTF-8 编码配置、文本读写、建目录、安全文件名 |
-| `platforms/base.py` | 平台接口约定（`match` / `parse_target` / `scrape` / `collect_page` / `build_job` / `headers` / `post_process` / `options`；可选 `following`） |
+| `platforms/base.py` | 平台接口约定（`match` / `parse_target` / `scrape` / `collect_page` / `build_job` / `headers` / `post_process` / `options` / `normalize_uid`；可选 `following`） |
 | `platforms/__init__.py` | 注册全部平台（新增平台在此加一行） |
 | `platforms/douyin/` | 抖音：链接解析、用户资料接口（昵称/uid/粉丝数）、作品接口响应监听、滚动翻页（每页回调下载）、类型判定、取址与单篇提取 |
 | `platforms/xiaohongshu/` | 小红书：首屏 SSR + 用户资料（otherinfo / 页面状态）、接口分页、按批取详情、图文/视频判定、去水印、HEIC 转 JPG |
@@ -348,7 +374,7 @@ playwright install chromium      # 一键抓取需要，下载浏览器内核
    - 本页 job 攒齐后调用一次 `downloader.fetch_all(..., workers=1)`，按 `video/{发布时间}.mp4` / `picture/{发布时间} - {序号}.{扩展名}` 落盘，全部媒体成功才把篇 ID 写入 `downloaded_ids.txt`
    - 本页成功篇 ID 在页末统一落盘一次（`flush_batch=len(jobs) + 1`）
 
-全程单线程：页与页、篇与篇、篇内多个媒体地址逐个处理，不读取 `[download] workers`，也不启用线程池。下载发生在抓取器的主线程回调里，浏览器上下文保持打开但空闲，不存在跨线程调用 Playwright 的问题。
+全程单线程：页与页、篇与篇、篇内多个媒体地址逐个处理，没有并发数配置，也不启用线程池。下载发生在抓取器的主线程回调里，浏览器上下文保持打开但空闲，不存在跨线程调用 Playwright 的问题。
 
 落盘路径由 `store` 现算（编排层拿到主页信息就 `activate`，任务结束 `clear`）：临时与最终路径都按类型分目录，视频进 `video/`、图片进 `picture/`，临时文件与最终文件同在各自目录。下载层只判断「视频还是图片」，向 `store` 要路径——既不接收博主对象，也不接收任何目录参数。
 
@@ -382,11 +408,11 @@ playwright install chromium      # 一键抓取需要，下载浏览器内核
 - 每页只调用一次 `fetch_all`，本页成功的 ID 在页末统一追加一次；取消时已成功篇的 ID 由 `finally` 兜底写出
 - **新增平台必须遵守**：一篇一个 ID、全部成功才记录，不要按单张图片或单个 URL 记录
 
-#### 日志约定：每个地址一行「下载 {博主名} - {文件名}」
+#### 日志约定：每个地址一行「下载 <博主名 - > 文件名」
 
-- 下载层拿到响应头、确定格式与文件名后打印 `下载 {博主名} - {文件名}`，一个媒体地址一行；重试不重复打印
+- 下载层拿到响应头、确定格式与文件名后打印 `下载 <博主名 - > 文件名`，一个媒体地址一行；重试不重复打印
 - 不再打印「文件名冲突」，也不打页级汇总（如 `第 N 页下载结束：…`）；每页的实际结果由收尾汇总体现
-- 抓取阶段不逐页打印 `第 N 页：本页 X 条，累计 Y 条`，页数与累计条数只更新界面计数
+- 抓取阶段不逐页打印 `第 N 页：本页 X 条，累计 Y 条`，页数与累计条数只写进任务快照供接口查询
 - 作者与目标博主不一致、未知类型等原因逐条提示（未知类型一条一个作品）
 - 任务结束打印 `下载完成：成功 A 个链接，失败 B 个链接`（按媒体链接计数，不按篇），失败明细进「下载失败」列表（可一键复制失败 URL）
 
@@ -396,7 +422,7 @@ playwright install chromium      # 一键抓取需要，下载浏览器内核
 2. 新建 `platforms/<key>/__init__.py`，继承 `platforms/base.py` 的 `Platform`，声明 `key`、`label`、`media_label` 并实现 `match` / `parse_target` / `scrape` / `collect_page` / `build_job`
 3. 在 `platforms/__init__.py` 中 `import` 并 `registry.register(...)`；前端平台下拉框与博主分组会自动出现，无需改前端
 4. 登录态目录默认落在 `.pw_profile/<key>`，无需额外配置；需要专属下载头时实现 `headers()`，需要落盘后处理时实现 `post_process()`
-5. 需要支持「关注列表」时再实现 `following()` 与 `user_id_of()`，并把 `supports_following` 置为 `True`；路由与前端按钮会自动出现（可选）
+5. 需要支持「关注列表」时再实现 `following()`，并把 `supports_following` 置为 `True`；路由、平台下拉与前端按钮会自动出现（可选）
 
 ## Web API
 
@@ -407,7 +433,7 @@ playwright install chromium      # 一键抓取需要，下载浏览器内核
 | `GET` | `/` | 首页；按静态资源内容注入版本号与配置里的标题 |
 | `GET` | `/api/status` | 博主总数、当前任务快照、Playwright 是否可用、已注册平台列表 |
 | `POST` | `/api/scrape` | 提交一个链接抓取并下载；`range` 为 `all` / `month` |
-| `POST` | `/api/following` | 读取本机登录账号的关注列表（`platform`，当前仅 `douyin`）；只返回清单，不触发下载 |
+| `POST` | `/api/following` | 读取本机登录账号的关注列表（`platform`，缺省取第一个支持关注列表的平台）；只返回清单，不触发下载 |
 | `GET` | `/api/tasks/<task_id>` | 任务快照（状态、抓取计数、日志、失败列表） |
 | `POST` | `/api/tasks/<task_id>/cancel` | 取消任务 |
 | `GET` | `/api/bloggers` | 按平台分组返回博主列表：`name`（目录名，接口定位用）、`label`（昵称，展示用）、`uid`、`homepage`、`fans`、`dup`（同平台重名标记） |
@@ -428,9 +454,9 @@ playwright install chromium      # 一键抓取需要，下载浏览器内核
 | 「下载」按钮灰色 | 未安装 Playwright：`pip install playwright` 与 `playwright install chromium` 后重启；关注模式下还没勾选博主时也是灰色 |
 | 提示未登录 / 只抓到少量内容 | 把对应平台段的 `headless` 设为 `false`，重启后在弹出的浏览器窗口扫码 |
 | 点「获取我的关注」提示未登录 | 关注列表只有登录后才可见：把对应平台段的 `headless` 改为 `false`，重启后扫码 |
-| 「获取我的关注」按钮灰色 | 没有平台支持关注列表（当前仅抖音），或已有任务在执行；也可先确认 Playwright 已安装 |
+| 「获取我的关注」按钮灰色 | 没有平台支持关注列表，或已有任务在执行；也可先确认 Playwright 已安装 |
 | 小红书笔记打不开详情 | 主页链接的 `xsec_token` 已过期，重新复制主页链接抓取一次 |
-| 微博图片全部下载失败（403） | 把 `[platforms.weibo] referer` 改成 `https://weibo.com/` |
+| 微博图片全部下载失败（403） | 把 `conf/weibo.ini` 的 `referer` 改成 `https://weibo.com/` |
 | 下载到一半被限流、大量失败 | 全程已是逐个下载，可调大 `[download] max_retry` 稍后再跑（已成功篇会跳过） |
 | 抓取条数明显偏少 | 确认已登录；适当调大 `max_scroll`；微博会按翻页上限提前结束并提示 |
 | 日志提示「has_more 仍为 1 / 可能未抓全」 | 页面加载太慢被空闲判定提前结束：调大 `idle_rounds` 或 `page_load_timeout` 后重试 |

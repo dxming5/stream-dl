@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
 """
 配置模块
-从 conf/config.ini 读取全部可配置参数；配置只读，修改后重启生效。
+公共配置从 conf/config.ini 读取，平台专属配置从 conf/<平台 key>.ini 读取；
+配置只读，修改后重启生效。
 
 位置基准是项目根（core 的上一级），与启动时的工作目录无关。
-平台参数按 platforms.<key> 段读取，取不到时回落到 [platforms.default]；
-为兼容旧配置，也支持回退到 [scrape] 段。
+平台参数从平台文件的 [platforms.<key>] 段读取，取不到时回落到公共配置的
+[platform.common]；为兼容旧配置，也支持回退到公共配置的 [scrape] 段。
 """
 
 import os
@@ -18,30 +19,86 @@ import configparser
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONF_DIR = os.path.join(BASE_DIR, 'conf')
-CONFIG_PATH = os.path.join(CONF_DIR, 'config.ini')
+CONFIG_PATH = os.path.join(CONF_DIR, 'config.ini')          # 公共配置
 LEGACY_CONFIG_PATH = os.path.join(BASE_DIR, 'config.ini')
 
-# 各平台共用的抓取参数段
-DEFAULT_SECTION = 'platforms.default'
+# 各平台共用的抓取参数段（只在公共配置里）
+DEFAULT_SECTION = 'platform.common'
 
 # 浏览器数据目录根：所有平台共用，各平台在下面按 key 建二级目录（保存登录态）
 PROFILE_ROOT = os.path.join(BASE_DIR, '.pw_profile')
 
 
 def _locate_config():
-    """配置文件只认 conf/config.ini；旧位置留给迁移提示"""
+    """公共配置只认 conf/config.ini；旧位置留给迁移提示"""
     if os.path.exists(CONFIG_PATH):
         return CONFIG_PATH
     if os.path.exists(LEGACY_CONFIG_PATH):
         raise SystemExit(
             '检测到配置文件仍在项目根：请把它移到 {}\n'
-            '（新版本固定从 conf/config.ini 读取）'.format(CONFIG_PATH))
-    raise SystemExit('缺少配置文件 {}，请先创建（参考 README 配置说明）'.format(CONFIG_PATH))
+            '（新版本固定从 conf/config.ini 读取公共配置）'.format(CONFIG_PATH))
+    raise SystemExit('缺少公共配置文件 {}，请先创建（参考 README 配置说明）'.format(CONFIG_PATH))
 
 
-_parser = configparser.ConfigParser()
-_parser.optionxform = str
+def _new_parser():
+    """配置项保持原样大小写（同一台机器上 UA 等键名不能变）"""
+    parser = configparser.ConfigParser()
+    parser.optionxform = str
+    return parser
+
+
+def _load_platform_configs():
+    """读取 conf/<平台 key>.ini，返回 {平台 key: parser}
+
+    每个文件只能包含与文件名一致的 [platforms.<key>] 段：公共参数统一放在
+    conf/config.ini，避免同一参数在两处各写一份。缺省文件表示该平台没有
+    专属参数，全部使用公共参数与代码内默认值。
+    """
+    configs = {}
+    if not os.path.isdir(CONF_DIR):
+        return configs
+
+    for name in sorted(os.listdir(CONF_DIR)):
+        if not name.lower().endswith('.ini') or name.lower() == 'config.ini':
+            continue
+        key = name[:-4].lower()
+        path = os.path.join(CONF_DIR, name)
+        section = 'platforms.' + key
+        parser = _new_parser()
+        try:
+            with open(path, encoding='utf-8') as handle:
+                parser.read_file(handle)
+        except (configparser.Error, OSError, UnicodeDecodeError) as exc:
+            raise SystemExit('平台配置文件 {} 无法读取：{}'.format(path, exc))
+
+        misplaced = [item for item in parser.sections() if item != section]
+        if misplaced:
+            raise SystemExit(
+                '平台配置文件 {} 只应包含 [{}] 段，多余的段：{}\n'
+                '公共参数请写到 {}'.format(
+                    path, section, '、'.join(misplaced), CONFIG_PATH))
+        if not parser.has_section(section):
+            raise SystemExit(
+                '平台配置文件 {} 缺少 [{}] 段（段名必须与文件名一致）'.format(
+                    path, section))
+        configs[key] = parser
+
+    return configs
+
+
+_parser = _new_parser()
 _parser.read(_locate_config(), encoding='utf-8')
+_platform_configs = _load_platform_configs()
+
+# 公共配置只放共享项：平台专属段必须放到 conf/<平台 key>.ini
+for _section in _parser.sections():
+    if _section.startswith('platforms.') and _section != DEFAULT_SECTION:
+        _key = _section.split('.', 1)[1]
+        raise SystemExit(
+            '公共配置 {} 不应包含平台专属段 [{}]，请把它移到 {}\n'
+            '（平台专属配置只放在 conf/<平台 key>.ini）'.format(
+                CONFIG_PATH, _section,
+                os.path.join(CONF_DIR, _key + '.ini')))
 
 
 # ---------------- 下载 ----------------
@@ -73,7 +130,7 @@ def _parse_gap(raw, fallback):
 WAIT_MIN, WAIT_MAX = _parse_gap(
     _parser.get('download', 'interval', fallback='0.5,1.5'),
     (0.5, 1.5))
-# 流水线全程串行下载（篇与篇、篇内地址逐个处理），[download] workers 已废弃、不再读取
+# 流水线全程串行下载（篇与篇、篇内地址逐个处理），不提供并发数配置项
 
 
 # ---------------- 网络 ----------------
@@ -132,25 +189,23 @@ def platform_profile_dir(key):
     return os.path.join(PROFILE_ROOT, key)
 
 
-def _platform_section(key):
-    """平台配置段名；不存在时回退到旧的 [scrape] 段"""
-    section = 'platforms.' + key
-    if _parser.has_section(section):
-        return section
-    if _parser.has_section('scrape'):
-        return 'scrape'
-    return section
-
-
 def platform_option(key, option, default=''):
     """读取平台段的单个原始配置项；公用层不解释键的含义
 
-    取值顺序：平台段 → [platforms.default] → 调用方给的 default。
+    取值顺序：conf/<平台 key>.ini 的 [platforms.<key>] →
+    公共配置的 [platform.common] → 调用方给的 default。
+    旧版单文件配置的 [scrape] 段仍兼容读取（仅在没有该平台文件时生效）。
     平台专属参数的含义与默认值都由适配层自己掌握，core 只做透传。
     """
-    for name in (_platform_section(key), DEFAULT_SECTION):
-        if _parser.has_option(name, option):
-            return (_parser.get(name, option) or '').strip()
+    parser = _platform_configs.get(key)
+    if parser is not None:
+        section = 'platforms.' + key
+        if parser.has_option(section, option):
+            return (parser.get(section, option) or '').strip()
+    elif _parser.has_option('scrape', option):
+        return (_parser.get('scrape', option) or '').strip()
+    if _parser.has_option(DEFAULT_SECTION, option):
+        return (_parser.get(DEFAULT_SECTION, option) or '').strip()
     return default
 
 
@@ -158,7 +213,7 @@ def platform_settings(key):
     """
     读取某个平台的通用参数
 
-    取值顺序：平台段 → [platforms.default] → 代码内默认值
+    取值顺序：平台文件 → 公共配置的 [platform.common] → 代码内默认值
 
     Returns:
         dict: profile_dir / headless / wait_login / max_scroll / idle_rounds /

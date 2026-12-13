@@ -49,7 +49,7 @@ LOGIN_MODAL_SELECTOR = '.m-login, .login-btn, [class*="login"]'
 # 直接给扫码登录页，比在页面里点登录入口稳定
 LOGIN_URL = 'https://passport.weibo.cn/signin/login?entry=mweico'
 
-# 翻页上限的兜底值：正常情况下由 [platforms.default] 的 max_scroll 决定
+# 翻页上限的兜底值：正常情况下由 [platform.common] 的 max_scroll 决定
 # （微博按「翻页次数」使用该值，接口每页约 10 条），只在参数缺失时启用
 DEFAULT_PAGE_LIMIT = 400
 
@@ -749,7 +749,7 @@ def fetch_user_posts(target, options=None, since_ts=None,
 
     if has_more and page_index >= page_limit:
         limit_message = ('已达翻页上限 {} 页，可能仍有更早的微博未抓到；'
-                         '可调大 [platforms.default] 的 max_scroll 后重试').format(
+                         '可调大 [platform.common] 的 max_scroll 后重试').format(
                              page_limit)
         log(limit_message)
         emit({'stage': 'notice', 'message': limit_message})

@@ -10,7 +10,8 @@
 
     产物结构（packaging\<AppName>\）：
         <AppName>.exe
-        conf\config.ini           用户可改
+        conf\config.ini           公共配置，用户可改
+        conf\<平台>.ini            各平台专属配置，用户可改
         static\...
         playwright\driver\node.exe
         playwright\driver\package\.local-browsers\chromium-<rev>\...
@@ -124,12 +125,12 @@ if ($Fresh) {
     }
     Write-Ok '已清空 build 与上一个产物（.pw_profile 一并删除）'
 } else {
-    $distConf = Join-Path $AppDir 'conf\config.ini'
-    $confBackup = Join-Path $WorkDir 'config.ini.dist.bak'
-    if (Test-Path -LiteralPath $distConf) {
-        New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
-        Copy-Item -LiteralPath $distConf -Destination $confBackup -Force
-        Write-Ok '已备份上一次产物里的 config.ini，构建后恢复'
+    $distConfDir   = Join-Path $AppDir 'conf'
+    $confBackupDir = Join-Path $WorkDir 'conf.dist.bak'
+    if (Test-Path -LiteralPath $distConfDir) {
+        New-Item -ItemType Directory -Force -Path $confBackupDir | Out-Null
+        Copy-Item -Path (Join-Path $distConfDir '*') -Destination $confBackupDir -Recurse -Force
+        Write-Ok '已备份上一次产物里的 conf 配置（公共 + 平台），构建后恢复'
     }
 }
 
@@ -267,11 +268,12 @@ if (-not $heifDll) {
 }
 
 # ---------------------------------------------------------------- 8. 恢复配置
-$distConf   = Join-Path $AppDir 'conf\config.ini'
-$confBackup = Join-Path $WorkDir 'config.ini.dist.bak'
-if (Test-Path -LiteralPath $confBackup) {
-    Copy-Item -LiteralPath $confBackup -Destination $distConf -Force
-    Write-Ok '已恢复上一次产物里的 config.ini'
+$distConf      = Join-Path $AppDir 'conf\config.ini'
+$distConfDir   = Join-Path $AppDir 'conf'
+$confBackupDir = Join-Path $WorkDir 'conf.dist.bak'
+if (Test-Path -LiteralPath $confBackupDir) {
+    Copy-Item -Path (Join-Path $confBackupDir '*') -Destination $distConfDir -Recurse -Force
+    Write-Ok '已恢复上一次产物里的 conf 配置（公共 + 平台）'
 }
 
 if ($DownloadDir) {
