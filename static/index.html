@@ -16,9 +16,10 @@
           <h2>下载</h2>
           <div class="row tight">
             <select id="downloadMode" class="select select-sm"
-                    title="选择下载方式：粘贴链接，或读取本机登录账号的关注列表">
+                    title="选择下载方式：粘贴链接、读取关注列表，或录制直播间视频流">
               <option value="link">链接下载</option>
               <option value="following">关注列表下载</option>
+              <option value="live">直播录制</option>
             </select>
           </div>
         </div>
@@ -67,7 +68,19 @@ https://m.weibo.cn/u/xxxxxxxxxx"></textarea>
           </div>
         </div>
 
-        <!-- 两种方式共用：下载范围 + 动作（输入区等高，位置固定） -->
+        <!-- 方式三：直播录制 -->
+        <div id="livePane" class="mode-pane hidden">
+          <p class="hint" id="liveHint">
+            录制抖音直播间视频流：粘贴直播间链接或直接填写房间号。
+          </p>
+          <div class="row tight">
+            <textarea id="liveUrl" rows="3" spellcheck="false"
+                      placeholder="https://live.douyin.com/xxxxxxx
+或直接填写房间号"></textarea>
+          </div>
+        </div>
+
+        <!-- 三种方式共用：下载范围 + 动作（输入区等高，位置固定） -->
         <div class="row actions-row">
           <select id="rangeSelect" class="select">
             <option value="all">全部作品</option>
@@ -77,6 +90,8 @@ https://m.weibo.cn/u/xxxxxxxxxx"></textarea>
           <button id="downloadBtn" class="primary">下载</button>
           <button id="cancelBtn" class="ghost danger" disabled>取消任务</button>
         </div>
+
+        <div id="liveStats" class="live-stats hidden"></div>
 
         <div class="divider"></div>
 
@@ -114,6 +129,7 @@ https://m.weibo.cn/u/xxxxxxxxxx"></textarea>
             <div id="galleryTabs" class="tabs hidden">
               <button class="tab active" data-kind="image" type="button">图片</button>
               <button class="tab" data-kind="video" type="button">视频</button>
+              <button class="tab" data-kind="live" type="button">直播</button>
             </div>
             <button id="galleryRefresh" class="ghost hidden" type="button"
                     title="重新读取该博主的图片和视频">刷新</button>
@@ -121,7 +137,7 @@ https://m.weibo.cn/u/xxxxxxxxxx"></textarea>
         </div>
         <div id="gallery" class="gallery hidden"></div>
         <div id="galleryEmpty" class="gallery-empty">
-          <span>点击左侧博主列表中的博主查看作品，默认显示图片，可切换为视频</span>
+          <span>点击左侧博主列表中的博主查看作品或直播录制，默认显示图片，可切换为视频 / 直播</span>
         </div>
       </section>
     </div>

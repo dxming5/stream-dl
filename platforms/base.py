@@ -34,12 +34,15 @@ class Platform(object):
         normalize_uid  把平台用户 ID 规范化成目录名可用形式
         supports_following / following()
                        抓当前登录账号的关注列表（只出链接，不下载）
+        supports_live / parse_live_target / live_stream()
+                       直播录制：识别直播间输入并获取直播流地址
     """
 
     key = ''
     label = ''
     media_label = '作品'
     supports_following = False      # 是否支持抓取当前登录账号的关注列表
+    supports_live = False           # 是否支持直播录制（视频流）
 
     # ---------------- 必须实现 ----------------
 
@@ -130,3 +133,16 @@ class Platform(object):
                    'pages': 翻页数, 'total': 人数, 'cancelled': 是否被取消}
         """
         raise NotImplementedError('该平台暂未支持抓取关注列表')
+
+    def parse_live_target(self, raw):
+        """解析直播间链接或房间号；无法识别时抛出带提示的 ValueError"""
+        raise NotImplementedError('该平台暂未支持直播录制')
+
+    def live_stream(self, target, options, on_progress=None, should_stop=None):
+        """打开直播间并获取直播流地址与主播信息
+
+        Returns:
+            dict: 至少包含 stream_url，以及 nickname / user_id / user_url /
+                  fans / room_id / web_rid / title / headers 等可选字段
+        """
+        raise NotImplementedError('该平台暂未支持直播录制')

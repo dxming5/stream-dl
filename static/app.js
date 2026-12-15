@@ -13,13 +13,14 @@
     galleryLabel: '',      /* 平台显示名 */
     galleryDisplay: '',    /* 博主昵称：标题展示用 */
     galleryKind: 'image',
-    galleryItems: [],      /* 当前博主的全部作品（图片 + 视频），切换标签复用 */
+    galleryItems: [],      /* 当前博主的全部媒体（图片 + 视频 + 直播），切换标签复用 */
     galleryLoading: false,
-    galleryScroll: { image: 0, video: 0 },   /* 两个标签各自的滚动位置 */
+    galleryScroll: { image: 0, video: 0, live: 0 },   /* 三个标签各自的滚动位置 */
     scrapeReady: true,
+    liveReady: true,        /* ffmpeg + playwright 是否可用（来自 /api/status） */
     lastPhase: '',
     platforms: [],          /* [{key, label}]，来自 /api/status，新增平台自动出现 */
-    downloadMode: 'link',   /* link / following：两种下载方式同级切换 */
+    downloadMode: 'link',   /* link / following / live：三种下载方式同级切换 */
     platformFilter: '',     /* 博主列表的平台筛选，空表示全部 */
     bloggerKeyword: '',     /* 博主列表的昵称关键词，空表示不筛选 */
     bloggers: [],           /* 最近一次拉到的分组数据，批量更新时用 */
@@ -96,9 +97,12 @@
     try {
       var data = await api('/api/status');
       applyScrapeReady(data.scrape_ready);
+      applyLiveReady(data.live_ready);
       renderPlatformOptions(data.platforms);
       if (data.active_task && !state.taskId) {
         state.taskId = data.active_task.id;
+        if (data.active_task.mode === 'live') setDownloadMode('live');
+        else if (data.active_task.mode === 'following') setDownloadMode('following');
         renderTask(data.active_task);
         pollTask();
       }
@@ -184,9 +188,27 @@
     if (ready === undefined) return;
     state.scrapeReady = !!ready;
     var btn = $('downloadBtn');
-    btn.disabled = !state.scrapeReady;
     btn.title = state.scrapeReady ? '' : '未安装 playwright，请执行 pip install playwright 与 playwright install chromium';
+    syncDownloadBtn();
     syncUpdateBtn();
+  }
+
+  /* 直播依赖 ffmpeg 与 Playwright：任一缺失时禁用直播提交并提示原因 */
+  function applyLiveReady(ready) {
+    if (ready === undefined) return;
+    state.liveReady = !!ready;
+    updateLiveHint();
+    syncDownloadBtn();
+  }
+
+  function updateLiveHint() {
+    var el = $('liveHint');
+    if (!el) return;
+    if (state.liveReady) {
+      el.textContent = '直播录制：粘贴直播间链接或直接填写房间号。';
+    } else {
+      el.textContent = '直播录制不可用：缺少 Playwright 或 imageio-ffmpeg。';
+    }
   }
 
   /* 有任务在跑或缺少 playwright 时禁用「更新」「获取我的关注」等入口 */
@@ -198,23 +220,31 @@
     updateFollowingPicked();
   }
 
-  /* 统一的「下载」按钮：两种方式共用，按当前模式分派 */
+  /* 统一的「下载」按钮：三种方式共用，按当前模式分派 */
   function syncDownloadBtn() {
     var busy = !state.scrapeReady || !!state.taskId || !!state.batch;
     /* 关注模式还没勾人时不能点，链接模式由提交时自行校验链接 */
     var empty = state.downloadMode === 'following' && !state.followingPicked;
-    $('downloadBtn').disabled = busy || empty;
+    var unavailable = state.downloadMode === 'live' && !state.liveReady;
+    $('downloadBtn').disabled = busy || empty || unavailable;
   }
 
-  /* 下载方式：链接下载 / 关注列表下载，两者同级，只切换各自的输入区 */
+  /* 下载方式：链接下载 / 关注列表下载 / 直播录制，同级切换，只显示各自输入区 */
   function setDownloadMode(mode) {
-    var value = mode === 'following' ? 'following' : 'link';
+    var value = mode === 'following' ? 'following' : (mode === 'live' ? 'live' : 'link');
     var following = value === 'following';
+    var live = value === 'live';
     state.downloadMode = value;
     $('downloadMode').value = value;
-    $('linkPane').classList.toggle('hidden', following);
+    $('linkPane').classList.toggle('hidden', value !== 'link');
     $('followingPane').classList.toggle('hidden', !following);
+    $('livePane').classList.toggle('hidden', !live);
+    $('rangeSelect').classList.toggle('hidden', live);
+    if (!live) $('liveStats').classList.add('hidden');
+    $('downloadBtn').textContent = live ? '开始录制' : '下载';
+    updateLiveHint();
     updateFollowingPicked();
+    syncDownloadBtn();
   }
 
   /* 关注列表的勾选统计：计数 + 共用下载按钮的可用状态 */
@@ -308,10 +338,38 @@
     }
   }
 
+  /* 直播录制：填写直播间链接或房间号后提交，后端启动 ffmpeg 录制视频流 */
+  async function startLive() {
+    var raw = $('liveUrl').value.trim();
+    if (!raw) {
+      toast('请先填写直播间链接或房间号', true);
+      $('liveUrl').focus();
+      return;
+    }
+    if (state.taskId || state.batch) {
+      toast('已有任务在执行，请等待或先取消', true);
+      return;
+    }
+    if (!state.liveReady) {
+      toast('直播录制不可用：未检测到 Playwright 或 imageio-ffmpeg', true);
+      return;
+    }
+    $('downloadBtn').disabled = true;
+    try {
+      var data = await postJSON('/api/live/record', { url: raw });
+      beginTask(data.task);
+      toast('已开始直播录制，浏览器启动后会获取流地址');
+    } catch (error) {
+      syncDownloadBtn();
+      toast(error.message, true);
+    }
+  }
+
   /* 任务启动渲染 */
   function beginTask(task) {
-    /* 刷新页面后恢复运行中的关注列表任务时，自动切到对应方式 */
+    /* 刷新页面后恢复运行中的任务时，自动切到对应方式 */
     if (task.mode === 'following') setDownloadMode('following');
+    else if (task.mode === 'live') setDownloadMode('live');
     state.taskId = task.id;
     state.logTotal = 0;     /* 新任务：日志从头累积（批量时日志框内容保留） */
     state.lastPhase = task.phase;
@@ -352,6 +410,22 @@
     $('cancelBtn').disabled = true;
     /* 任务结束后立刻按最新状态恢复「下载」「更新」按钮，否则会一直停留在禁用态 */
     syncUpdateBtn();
+
+    /* 直播录制：结束提示并刷新博主列表与预览 */
+    if (task.mode === 'live') {
+      var lastLiveLog = task.logs && task.logs.length ? task.logs[task.logs.length - 1] : '';
+      if (task.status === 'cancelled') {
+        toast('直播录制已取消');
+      } else if (task.status === 'error') {
+        toast(lastLiveLog || '直播录制失败', true);
+      } else {
+        toast('直播录制完成');
+      }
+      renderLiveStats(task);
+      renderFailures(task.failures || []);
+      refreshBloggers();
+      return;
+    }
 
     /* 关注列表：结果交给面板，用户勾选后再入队 */
     if (task.mode === 'following') {
@@ -420,11 +494,54 @@
     if (task.status === 'running') {
       $('cancelBtn').disabled = false;
     }
+    renderLiveStats(task);
     appendLogs(task);
     if (task.failures && task.failures.length) {
       renderFailures(task.failures);
     }
     syncUpdateBtn();
+  }
+
+  function formatClock(seconds) {
+    var total = Math.max(0, Math.floor(Number(seconds) || 0));
+    var hours = Math.floor(total / 3600);
+    var minutes = Math.floor((total % 3600) / 60);
+    var secs = total % 60;
+    if (hours) return hours + ' 小时 ' + minutes + ' 分 ' + secs + ' 秒';
+    if (minutes) return minutes + ' 分 ' + secs + ' 秒';
+    return secs + ' 秒';
+  }
+
+  function formatSize(bytes) {
+    var value = Math.max(0, Number(bytes) || 0);
+    if (value < 1024) return Math.floor(value) + ' B';
+    if (value < 1024 * 1024) return (value / 1024).toFixed(1) + ' KB';
+    if (value < 1024 * 1024 * 1024) return (value / 1024 / 1024).toFixed(1) + ' MB';
+    return (value / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+  }
+
+  /* 直播任务实时状态条：已录时长、分段数、文件大小与当前状态 */
+  function renderLiveStats(task) {
+    var box = $('liveStats');
+    if (!box) return;
+    var live = task && task.live;
+    if (!live || !Object.keys(live).length) {
+      box.classList.add('hidden');
+      box.textContent = '';
+      return;
+    }
+    var parts = [];
+    if (live.nickname) parts.push(live.nickname);
+    parts.push('已录 ' + formatClock(live.elapsed || 0));
+    if (typeof live.segments === 'number') parts.push(live.segments + ' 段');
+    if (typeof live.size === 'number') parts.push(formatSize(live.size));
+    if (live.stream_kind) parts.push(String(live.stream_kind).toUpperCase());
+    if (task.status === 'running') parts.push('录制中');
+    else if (task.status === 'done') parts.push('已完成');
+    else if (task.status === 'cancelled') parts.push('已取消');
+    else if (task.status === 'error') parts.push('失败');
+    box.textContent = parts.join(' · ');
+    box.classList.remove('hidden');
   }
 
   /* 日志增量渲染
@@ -487,7 +604,9 @@
     if (!state.taskId) return;
     try {
       await postJSON('/api/tasks/' + state.taskId + '/cancel');
-      toast('已请求取消，将在当前文件结束后停止');
+      toast(state.downloadMode === 'live'
+        ? '已请求取消，正在结束当前分段'
+        : '已请求取消，将在当前文件结束后停止');
     } catch (error) {
       toast(error.message, true);
     }
@@ -605,10 +724,12 @@
     nextBatchItem();
   }
 
-  /* 共用的「下载」按钮：按当前方式分派到链接提交或勾选入队 */
+  /* 共用的「下载」按钮：按当前方式分派到链接提交、直播录制或勾选入队 */
   function onDownload() {
     if (state.downloadMode === 'following') {
       enqueueFollowing();
+    } else if (state.downloadMode === 'live') {
+      startLive();
     } else {
       startScrape();
     }
@@ -917,7 +1038,7 @@
     state.galleryKind = 'image';
     state.galleryItems = [];
     state.galleryLoading = false;
-    state.galleryScroll = { image: 0, video: 0 };
+    state.galleryScroll = { image: 0, video: 0, live: 0 };
     $('galleryTabs').classList.add('hidden');
     $('galleryRefresh').classList.add('hidden');
     $('galleryRefresh').disabled = false;
@@ -927,7 +1048,7 @@
     markActiveBlogger();
   }
 
-  /* 选中博主后才显示「图片 / 视频」切换与刷新 */
+  /* 选中博主后才显示「图片 / 视频 / 直播」切换与刷新 */
   function syncGalleryChrome() {
     var show = !!state.galleryName;
     $('galleryTabs').classList.toggle('hidden', !show);
@@ -952,7 +1073,7 @@
   /* 记住当前标签的滚动位置，切换/刷新后各自复原 */
   function rememberGalleryScroll() {
     var kind = state.galleryKind;
-    if (kind !== 'image' && kind !== 'video') return;
+    if (kind !== 'image' && kind !== 'video' && kind !== 'live') return;
     state.galleryScroll[kind] = $('gallery').scrollTop;
   }
 
@@ -963,17 +1084,17 @@
     state.galleryDisplay = display || name;
     state.galleryName = name;
     state.galleryKind = 'image';
-    state.galleryScroll = { image: 0, video: 0 };
+    state.galleryScroll = { image: 0, video: 0, live: 0 };
     showGallery();
     syncGalleryChrome();
     markActiveBlogger();
     fetchGallery();
   }
 
-  /* 图片 / 视频切换：元数据已缓存，不重新请求 */
+  /* 图片 / 视频 / 直播切换：元数据已缓存，不重新请求 */
   function setGalleryKind(kind) {
     if (!state.galleryName) return;
-    if (kind !== 'image' && kind !== 'video') return;
+    if (kind !== 'image' && kind !== 'video' && kind !== 'live') return;
     if (state.galleryKind === kind) return;
     rememberGalleryScroll();
     state.galleryKind = kind;
@@ -1041,8 +1162,11 @@
   function renderGallery() {
     var box = $('gallery');
     var kind = state.galleryKind;
-    var label = kind === 'video' ? '视频' : '图片';
-    var items = state.galleryItems.filter(function (item) { return item.kind === kind; });
+    var labels = { image: '图片', video: '视频', live: '直播' };
+    var label = labels[kind] || '图片';
+    var items = state.galleryItems.filter(function (item) {
+      return (item.group || item.kind) === kind;
+    });
     box.innerHTML = '';
     /* 重建列表时中止未完成的取帧任务 */
     resetPosterPipeline();
@@ -1052,8 +1176,11 @@
     if (!items.length) {
       var empty = document.createElement('p');
       empty.className = 'empty';
+      var others = ['image', 'video', 'live'].filter(function (key) {
+        return key !== kind;
+      }).map(function (key) { return labels[key]; });
       empty.textContent = '该博主目录下没有可预览的' + label +
-        '，可切换到' + (kind === 'video' ? '图片' : '视频') + '看看。';
+        '，可切换到' + others.join('、') + '看看。';
       box.appendChild(empty);
       box.scrollTop = 0;
       return;
@@ -1459,6 +1586,12 @@
       if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
         event.preventDefault();
         startScrape();
+      }
+    });
+    $('liveUrl').addEventListener('keydown', function (event) {
+      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        startLive();
       }
     });
     $('cancelBtn').addEventListener('click', cancelTask);

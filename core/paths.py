@@ -12,12 +12,15 @@
             ├── downloaded_ids.txt 已下载篇 ID
             ├── video/         视频
             │   └── .preview/  视频预览图（取首帧封面）
-            └── picture/       图片
-                └── .preview/  图片预览图（缩略图）
+            ├── picture/       图片
+            │   └── .preview/  图片预览图（缩略图）
+            └── live/          直播录制（与 video/、picture/ 同级）
+                ├── {开始时间}.mp4  按段开始时间命名
+                └── .preview/  直播视频封面
 
-媒体只落在 video/ 与 picture/，两类目录下的预览图统一放同名的 .preview/
+媒体落在 video/、picture/ 与 live/，三类目录下的预览图统一放同名的 .preview/
 子目录（隐藏目录，不参与媒体遍历）。下载中的临时文件（.part）同样落在
-这两类目录里，与最终文件同目录，完成后直接改名即可。
+这些目录里，与最终文件同目录，完成后直接改名即可。
 
 博主由「平台 key + uid」标识：uid 写进目录名后缀（` uid=<uid>`）与记录
 文件，目录名其余部分只是昵称，改名时整目录重命名即可。所有位置都按
@@ -37,7 +40,8 @@ UID_SEP = ' uid='                    # 目录名里的 uid 分隔：<昵称> uid
 ID_RECORD_NAME = 'downloaded_ids.txt'   # 已下载篇 ID：一行一个，各平台通用
 VIDEO_DIR_NAME = 'video'
 PICTURE_DIR_NAME = 'picture'
-PREVIEW_DIR_NAME = '.preview'        # 预览图子目录：video/ 与 picture/ 下同名
+LIVE_DIR_NAME = 'live'               # 直播录制：与 video/、picture/ 同级
+PREVIEW_DIR_NAME = '.preview'        # 预览图子目录：video/、picture/、live/ 下同名
 PREVIEW_EXT = '.jpg'
 PART_EXT = 'part'                    # 下载中的临时文件后缀
 
@@ -156,16 +160,36 @@ def picture_dir(key, name):
     return _child(key, name, PICTURE_DIR_NAME)
 
 
+def live_dir(key, name):
+    """直播录制目录：<博主>/live（与 video/、picture/ 同级）"""
+    return _child(key, name, LIVE_DIR_NAME)
+
+
+def live_path(key, name, create_time, ext='mp4'):
+    """直播分段最终文件：<博主>/live/{开始时间}.mp4"""
+    return os.path.join(live_dir(key, name),
+                        '{}.{}'.format(create_time, ext))
+
+
+# ffmpeg 以 live/ 为工作目录运行，下列文件名不含目录，避免中文路径问题
+LIVE_SEGMENT_PATTERN = '%Y-%m-%d %H.%M.%S.' + PART_EXT
+
+
+def live_part_name(create_time):
+    """直播录制中的临时文件名（相对 live/ 目录）：{开始时间}.part"""
+    return '{}.{}'.format(create_time, PART_EXT)
+
+
 def media_dir(key, name, is_video):
     """媒体目录：视频 video/，图片 picture/"""
     return _child(key, name, VIDEO_DIR_NAME if is_video else PICTURE_DIR_NAME)
 
 
-def preview_dir(key, name, is_video):
-    """预览图目录：<博主>/video/.preview 或 <博主>/picture/.preview"""
-    return _child(key, name,
-                  VIDEO_DIR_NAME if is_video else PICTURE_DIR_NAME,
-                  PREVIEW_DIR_NAME)
+def preview_dir(key, name, is_video, is_live=False):
+    """预览图目录：<博主>/video/.preview、picture/.preview 或 live/.preview"""
+    folder = (LIVE_DIR_NAME if is_live
+              else (VIDEO_DIR_NAME if is_video else PICTURE_DIR_NAME))
+    return _child(key, name, folder, PREVIEW_DIR_NAME)
 
 
 def ids_path(key, name):
@@ -226,9 +250,9 @@ def media_path(key, name, create_time, index, ext, is_video):
                         '{} - {}.{}'.format(create_time, index + 1, ext))
 
 
-def preview_file(key, name, is_video, key_hash):
-    """预览图文件：video/.preview/<hash>.jpg 或 picture/.preview/<hash>.jpg"""
-    return os.path.join(preview_dir(key, name, is_video),
+def preview_file(key, name, is_video, key_hash, is_live=False):
+    """预览图文件：video/.preview/<hash>.jpg、picture/.preview/<hash>.jpg 或 live/.preview/<hash>.jpg"""
+    return os.path.join(preview_dir(key, name, is_video, is_live),
                         key_hash + PREVIEW_EXT)
 
 
@@ -250,23 +274,23 @@ def is_inside(key, name, path):
 
 
 def is_preview(rel_path):
-    """相对路径是否指向预览图：<平台>/<博主>/(video|picture)/.preview/*.jpg"""
+    """相对路径是否指向预览图：<平台>/<博主>/(video|picture|live)/.preview/*.jpg"""
     parts = [part for part in (rel_path or '').replace('\\', '/').split('/')
              if part]
     return (len(parts) >= 4
             and parts[-2] == PREVIEW_DIR_NAME
-            and parts[-3] in (VIDEO_DIR_NAME, PICTURE_DIR_NAME))
+            and parts[-3] in (VIDEO_DIR_NAME, PICTURE_DIR_NAME, LIVE_DIR_NAME))
 
 
 def media_files(key, name, exts):
-    """博主目录下的媒体文件：只遍历 video/ 与 picture/，隐藏目录不参与"""
+    """博主目录下的媒体文件：遍历 video/、picture/、live/，隐藏目录不参与"""
     base = blogger_dir(key, name)
     if not base or not os.path.isdir(base):
         return []
 
     exts = tuple(ext.lower() for ext in exts)
     found = []
-    for folder in (VIDEO_DIR_NAME, PICTURE_DIR_NAME):
+    for folder in (VIDEO_DIR_NAME, PICTURE_DIR_NAME, LIVE_DIR_NAME):
         for current, dirs, files in os.walk(os.path.join(base, folder)):
             dirs[:] = [entry for entry in dirs if not entry.startswith('.')]
             for file_name in files:
@@ -276,19 +300,19 @@ def media_files(key, name, exts):
 
 
 def is_blogger_dir(key, name):
-    """该目录是否符合博主目录特征：有记录文件、有视频目录或有图片目录
+    """该目录是否符合博主目录特征：有记录文件、有视频/图片/直播目录
 
     只看一级目录内容，不递归；「有哪些博主」由业务层列举平台目录后
     逐个调用本函数判定，本模块不承担集合语义。记录文件为 author.json
-    （内容校验由 core.store 负责）。媒体一律在 video/ 与 picture/ 下，
-    博主目录根上的零散文件不参与判定。
+    （内容校验由 core.store 负责）。媒体一律在 video/、picture/ 与
+    live/ 下，博主目录根上的零散文件不参与判定。
     """
     full = blogger_dir(key, name)
     if not full or not os.path.isdir(full):
         return False
     if has_record(key, name):
         return True
-    for folder in (VIDEO_DIR_NAME, PICTURE_DIR_NAME):
+    for folder in (VIDEO_DIR_NAME, PICTURE_DIR_NAME, LIVE_DIR_NAME):
         if os.path.isdir(os.path.join(full, folder)):
             return True
     return False

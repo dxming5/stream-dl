@@ -8,10 +8,11 @@
 
 - **浏览器图形界面**：本地启动 Web 服务（默认 `http://127.0.0.1:5000`，控制台打印实际地址，手动在浏览器打开），粘贴链接即可抓取下载，无需命令行
 - **多平台合一**：抖音、小红书、微博共用一套界面与目录结构，博主列表按平台分组，可用下拉框筛选、按昵称搜索；新增平台只需补平台实现
+- **直播录制（仅视频流）**：下载方式选「直播录制」，粘贴抖音直播间链接或填写房间号即可录制直播视频流；支持按时长自动分段、断流重连、手动取消或达到时长/大小上限后收尾
 - **多链接批量抓取**：输入框支持一次粘贴多个链接（换行、空格、中英文逗号/分号/顿号都可分隔），自动去重后串行执行，单条失败不影响后续
 - **一键更新**：抓取过的博主会记住主页链接，之后点「更新」即可增量补全；也可按平台批量更新全部博主
 - **关注列表批量下载**：读取本机已登录账号的关注列表，勾选想下的博主后一次性加入队列（当前支持抖音、小红书、微博）
-- **作品预览**：点击博主行即可在右侧预览，默认显示图片，可切到视频；支持缩略图懒加载、视频封面取帧、大图/视频灯箱（键盘 `←` `→` 切换、`Esc` 关闭）
+- **作品预览**：点击博主行即可在右侧预览，默认显示图片，可切到视频或直播录制；支持缩略图懒加载、视频封面取帧、大图/视频灯箱（键盘 `←` `→` 切换、`Esc` 关闭）
 - **任务实时反馈**：日志实时追加，每下一个文件打一行 `下载 <博主名 - > 文件名`，结束时给出成功/失败汇总；失败清单（可一键复制失败 URL）在任务结束时展示；任务可随时取消
 
 **下载质量与可靠性**
@@ -52,6 +53,7 @@ stream-dl/
 │   ├── store.py               # 博主身份与记录（author.json / downloaded_ids.txt）、列表拼音排序
 │   ├── browser.py             # 通用浏览器能力（启动、滚动、登录态、登录等待）
 │   ├── downloader.py          # 单地址下载（重试、格式探测、.part 与最终文件同目录）+ 按篇调度
+│   ├── live.py                # 直播录制编排（ffmpeg 拉流、分段、重连、取消收尾、统计）
 │   └── utils.py               # 编码、文本读写、目录与文件名工具
 ├── platforms/                 # 平台实现层
 │   ├── __init__.py            # 注册全部平台（新增平台在这里加一行）
@@ -59,7 +61,8 @@ stream-dl/
 │   ├── douyin/
 │   │   ├── __init__.py        # 平台类（识别、抓取、逐页挑条目）
 │   │   ├── scraper.py         # 链接解析、接口响应监听、滚动翻页（每页回调下载）
-│   │   └── assemble.py        # 类型判定、挑条目、取地址、单篇提取
+│   │   ├── assemble.py        # 类型判定、挑条目、取地址、单篇提取
+│   │   └── live.py            # 直播：解析直播间链接/房间号、取流地址与主播信息
 │   ├── xiaohongshu/
 │   │   ├── __init__.py
 │   │   ├── scraper.py         # 首屏 SSR + 接口分页 + 按批取详情
@@ -99,9 +102,12 @@ stream-dl/
 │       ├── video/                 # 视频目录（有视频作品时才创建）
 │       │   ├── {发布时间}.mp4      # 如 2026-01-01 10.00.00.mp4
 │       │   └── .preview/          # 视频预览图（取首帧封面，可随时删除，会自动重建）
-│       └── picture/               # 图片目录（有图片作品时才创建）
-│           ├── {发布时间} - {序号}.webp
-│           └── .preview/          # 图片预览图（缩略图，可随时删除，会自动重建）
+│       ├── picture/               # 图片目录（有图片作品时才创建）
+│       │   ├── {发布时间} - {序号}.webp
+│       │   └── .preview/          # 图片预览图（缩略图，可随时删除，会自动重建）
+│       └── live/                  # 直播录制目录（与 video/、picture/ 同级）
+│           ├── {开录时间}.mp4     # 如 2026-12-15 20.30.00.mp4
+│           └── .preview/          # 直播视频封面（可随时删除，会自动重建）
 ├── xiaohongshu/                   # 结构同上，图片可能是 jpg/webp/avif/gif，HEIC 转 jpg
 └── weibo/                         # 结构同上，图片为 large 原图，通常为 jpg
 ```
@@ -112,9 +118,10 @@ stream-dl/
 - 相对路径按**启动程序时所在的工作目录**解析，换目录启动会指向不同位置，建议直接写绝对路径
 - 每个博主一个目录 `{download_dir}/{平台 key}/{昵称} uid={uid}/`，不存在时自动创建
 - **uid 是博主唯一标识**：目录名后缀 ` uid=` 后面的就是平台用户 ID（抖音 `sec_user_id`、微博数字 `uid`、小红书 `user_id`）。两位博主同名时靠这段后缀区分，昵称改了目录整体改名（`旧名 uid=x` → `新名 uid=x`），内容不搬不拷
-- 平台目录下的一级子目录中，含 `author.json`、`video/` 或 `picture/` 才算博主；零散文件与 `.preview/` 等隐藏目录会被忽略
-- 预览图跟随媒体文件存放：`video/.preview/` 与 `picture/.preview/` 使用同一套子目录命名规范（隐藏目录，不参与媒体遍历），与对应媒体的路径和修改时间绑定，改名或被覆盖后自动重建
-- 下载中的临时文件与最终文件同目录：图片是 `picture/{发布时间} - {序号}.part`，视频是 `video/{发布时间}.part`，完成后在同目录内改名
+- 平台目录下的一级子目录中，含 `author.json`、`video/`、`picture/` 或 `live/` 才算博主；零散文件与 `.preview/` 等隐藏目录会被忽略
+- 预览图跟随媒体文件存放：`video/.preview/`、`picture/.preview/` 与 `live/.preview/` 使用同一套子目录命名规范（隐藏目录，不参与媒体遍历），与对应媒体的路径和修改时间绑定，改名或被覆盖后自动重建
+- 下载中的临时文件与最终文件同目录：图片是 `picture/{发布时间} - {序号}.part`，视频是 `video/{发布时间}.part`，直播录制是 `live/{开始时间}.part`，完成后在同目录内改名
+- 直播录制的文件名与视频一致，按每段开始时间命名（`live/2026-12-15 20.30.00.mp4`），一个分段一个文件；直播文件不写入 `downloaded_ids.txt`，不参与作品去重，「更新」按钮也不会触发直播录制
 - 目录结构只由 `core/paths.py` 计算与提供：博主目录、视频目录、图片目录、预览图目录、临时与最终落盘路径、「这是不是预览图」的判定都由它给出，其它模块不拼目录、不接收目录参数
 - 把已有的博主目录整个拷进对应平台目录，重启后界面即可识别并预览（目录名缺 ` uid=<uid>` 或没有 `author.json` 时「更新」按钮不可用）
 - 每个博主目录只有一份记录文件 `author.json`，内容为 `{"uid": 平台用户 ID, "nickname": 昵称, "url": 主页链接, "fans": 粉丝数}`
@@ -133,6 +140,7 @@ python web_app.py
 
 - 缺少 Flask 时启动直接提示安装依赖
 - 未安装 Playwright 时界面仍可浏览已下载内容，但「下载」「更新」按钮会被禁用
+- 直播录制所需的 ffmpeg 由 Python 依赖 `imageio-ffmpeg` 自带，执行 `pip install -r requirements.txt` 即可，无需单独安装系统软件；未安装该依赖时直播录制会提示不可用
 
 ### 打包成可执行文件（可选）
 
@@ -161,11 +169,29 @@ powershell -ExecutionPolicy Bypass -File .\package\build.ps1 -InstallDeps
 
 每条链接按域名自动识别平台。多条链接串行执行：前一条完成后才提交下一条，单条失败记录后继续。
 
+### 直播录制
+
+1. 左上「下载」卡片的下载方式下拉框选择 **直播录制**
+2. 粘贴抖音直播间链接（如 `https://live.douyin.com/80017709309`）或直接填写房间号
+3. 点「开始录制」（按钮文案随模式变为“开始录制”，也可按 `Ctrl/⌘ + Enter` 提交）
+4. 日志区显示获取流地址、分段完成、重连等过程；下方状态条实时显示主播、已录时长、分段数、文件大小与流类型
+5. 点「取消任务」会优雅停止 ffmpeg，当前分段收尾后保留；直播自然结束或达到时长/大小上限也会自动收尾
+
+说明：
+
+- 仅抓取直播视频流，不抓取弹幕、礼物等信息
+- 拉流地址由真实浏览器打开直播间后获取，不手工构造签名参数；首次需在浏览器窗口中完成登录
+- 录制由 `imageio-ffmpeg` 包内置的 ffmpeg 完成，无需手动安装 ffmpeg 或配置 `PATH`
+- 录制文件落在 `{download_dir}/douyin/{主播昵称} uid={uid}/live/`，文件名为每段开始时间 `YYYY-MM-DD HH.MM.SS.mp4`
+- 默认每 30 分钟分段，断流后自动重新获取流地址并对齐新分段；分段时长、最大时长、大小上限、重连次数等见 `conf/douyin.ini`
+- 直播任务与作品抓取共用同一时刻只允许一个任务的限制
+- 录制结束后在左侧博主列表点击该主播，右侧预览切到「直播」标签即可查看录像
+
 ### 博主预览
 
 - 博主列表按平台分组、按昵称拼音排序，顶部下拉框可按平台筛选、搜索框可按昵称实时过滤，选中博主行会高亮
-- 点击博主行打开预览，默认「图片」，可在顶部切到「视频」，也可点「刷新」重新读取
-- 图片缩略图按需生成并存入 `picture/.preview/`；视频封面由前端取首帧后回存 `video/.preview/`，下次直接复用
+- 点击博主行打开预览，默认「图片」，可在顶部切到「视频」或「直播」，也可点「刷新」重新读取
+- 图片缩略图按需生成并存入 `picture/.preview/`；视频与直播封面由前端取首帧后回存各自目录的 `.preview/`，下次直接复用
 - 点缩略图进入灯箱：图片按原图加载，视频自动播放（初始音量 20%），支持 `←` `→` 切换、`Esc` 关闭，鼠标移到左右边缘出现切换按钮
 
 ### 一键更新
@@ -218,6 +244,10 @@ powershell -ExecutionPolicy Bypass -File .\package\build.ps1 -InstallDeps
 - 采集时按 `aweme_id` 去重，滚动容器逐层推进；连续 `idle_rounds` 次无新增即停止
 - 判断「没有下一页」只看接口的 `has_more`。滚动后如果目标接口还有请求在飞、或页面还显示加载骨架，会一直等（每次翻页最多 `page_load_timeout` 秒）且不计入「无新增」，避免弱网、风控验证把还在一半的抓取提前判死；结束时 `has_more` 仍非 0 会明确提示「可能未抓全」，不会当成正常抓完
 - **关注列表**：不手工构造请求，打开 `https://www.douyin.com/user/self?showTab=following` 后监听 `/aweme/v1/web/user/following/list/` 的响应体，滚动触发翻页；接口一直没响应时退化为扫描页面上的用户链接
+- **直播录制**：复用 `.pw_profile/douyin` 登录态，用后台标签页打开直播间，监听 `/webcast/room/...` 接口响应与页面的 flv / m3u8 请求取流地址，取到主播昵称与 `sec_uid` 后关闭浏览器，由 ffmpeg 以 `-c copy` 拉流录制（不转码）；主播有 `sec_uid` 时写入同一套「昵称 uid=xxx」目录，作品与直播共用目录
+- **直播分段与命名**：ffmpeg segment muxer 按 `live_segment_seconds`（默认 1800 秒）切分，切点落在关键帧，每段重置时间戳、按该段开始时间命名；录制中先写 `.part`，该段收尾后改名为 `.mp4`（预览只显示完成的 `.mp4`）
+- **直播断流重连**：单次 ffmpeg 进程退出且非直播自然结束时，按 `live_reconnect_interval` 间隔重新获取流地址并启动新 ffmpeg，生成新时间分段的文件；连续失败超过 `live_reconnect_retry` 次结束任务并保留已完成分段；单次连接持续超过 30 秒后重连计数清零
+- **直播结束条件**：手动取消、直播自然结束（ffmpeg 正常退出）、达到 `live_max_duration` 或 `live_max_size_mb` 上限；停止时先向 ffmpeg 发送 `q` 写完文件尾，超时才终止/强杀并清理未完成的 `.part`
 
 ## 小红书说明
 
@@ -313,6 +343,12 @@ powershell -ExecutionPolicy Bypass -File .\package\build.ps1 -InstallDeps
 | `douyin.ini` | `referer` | `https://www.douyin.com/` | 下载请求的 Referer |
 | `douyin.ini` | `image_types` | `68` | 判定为图片的 `aweme_type`，逗号分隔 |
 | `douyin.ini` | `video_types` | `0,51,55,61,66` | 判定为视频的 `aweme_type`，逗号分隔 |
+| `douyin.ini` | `live_segment_seconds` | `1800` | 直播分段时长（秒），`0` 表示不分段 |
+| `douyin.ini` | `live_max_duration` | `0` | 单次录制最长时长（秒），`0` 表示不限 |
+| `douyin.ini` | `live_max_size_mb` | `0` | 单次录制总大小上限（MB），`0` 表示不限 |
+| `douyin.ini` | `live_reconnect_retry` | `5` | 断流后最大重连次数 |
+| `douyin.ini` | `live_reconnect_interval` | `5.0` | 重连间隔（秒） |
+| `douyin.ini` | `live_progress_seconds` | `30` | 录制进度日志输出间隔（秒） |
 | `xiaohongshu.ini` | `referer` | `https://www.xiaohongshu.com/` | 下载请求的 Referer |
 | `xiaohongshu.ini` | `accept` | `*/*` | 图片 CDN 要求的 Accept |
 | `weibo.ini` | `referer` | `https://m.weibo.cn/` | 图片与视频下载的 Referer（图片 403 时可改 `https://weibo.com/`） |
@@ -323,6 +359,7 @@ powershell -ExecutionPolicy Bypass -File .\package\build.ps1 -InstallDeps
 - **Flask ≥ 2.2**（Web 服务）
 - **Pillow ≥ 9.0**（缩略图生成）
 - **Playwright ≥ 1.40**（一键抓取必需，未安装时抓取入口不可用）
+- **imageio-ffmpeg ≥ 0.4.9**（直播录制必需，内置 ffmpeg 可执行文件，无需单独安装系统软件）
 - **pillow-heif ≥ 0.10.0**（小红书 HEIC 图片转 JPG；未安装时保留原文件，不影响其他功能）
 - **pypinyin ≥ 0.49**（博主列表按昵称拼音排序；启动时必需）
 
@@ -353,10 +390,11 @@ playwright install chromium      # 一键抓取需要，下载浏览器内核
 | `core/store.py` | 博主身份与记录：`Blogger` 持平台 key + 目录名（含 uid 后缀），读写 `author.json`（uid / 昵称 / 主页链接 / 粉丝数）与 `downloaded_ids.txt`，`attach()` 按 uid 认领目录并按需改名，`platform_bloggers()` 按昵称拼音排序；另有「当前任务目标」（`activate` / `clear`）供下载层与平台层取博主名、ID 与路径 |
 | `core/browser.py` | 通用浏览器能力（持久化上下文、滚动、登录态判断、登录等待、响应 JSON） |
 | `core/downloader.py` | 时间戳转文件名前缀、单地址下载（重试、清理半成品、扩展名探测）与按篇调度 `fetch_all`；落盘路径向 `store` / `paths` 要，不拼目录 |
+| `core/live.py` | 直播录制编排：登记主播目录、构造并启动 ffmpeg 命令、分段 `.part` → `.mp4` 收尾、断流重连、时长/大小上限、取消与统计 |
 | `core/utils.py` | UTF-8 编码配置、文本读写、建目录、安全文件名 |
-| `platforms/base.py` | 平台接口约定（`match` / `parse_target` / `scrape` / `collect_page` / `build_job` / `headers` / `post_process` / `options` / `normalize_uid`；可选 `following`） |
+| `platforms/base.py` | 平台接口约定（`match` / `parse_target` / `scrape` / `collect_page` / `build_job` / `headers` / `post_process` / `options` / `normalize_uid`；可选 `following` / `supports_live` / `parse_live_target` / `live_stream`） |
 | `platforms/__init__.py` | 注册全部平台（新增平台在此加一行） |
-| `platforms/douyin/` | 抖音：链接解析、用户资料接口（昵称/uid/粉丝数）、作品接口响应监听、滚动翻页（每页回调下载）、类型判定、取址与单篇提取 |
+| `platforms/douyin/` | 抖音：链接解析、用户资料接口（昵称/uid/粉丝数）、作品接口响应监听、滚动翻页（每页回调下载）、类型判定、取址与单篇提取；`live.py` 解析直播间输入、打开直播间取流地址与主播信息 |
 | `platforms/xiaohongshu/` | 小红书：首屏 SSR + 用户资料（otherinfo / 页面状态）、接口分页、按批取详情、图文/视频判定、去水印、HEIC 转 JPG |
 | `platforms/weibo/` | 微博：链接取 uid、扫码登录、用户资料容器（100505）、卡片接口 `since_id` 翻页（每页回调下载）、类型判定、取址与单篇提取 |
 | `web/app.py` | Flask 路由：任务、博主、预览文件、封面上传；静态资源内容指纹 |
@@ -423,6 +461,7 @@ playwright install chromium      # 一键抓取需要，下载浏览器内核
 3. 在 `platforms/__init__.py` 中 `import` 并 `registry.register(...)`；前端平台下拉框与博主分组会自动出现，无需改前端
 4. 登录态目录默认落在 `.pw_profile/<key>`，无需额外配置；需要专属下载头时实现 `headers()`，需要落盘后处理时实现 `post_process()`
 5. 需要支持「关注列表」时再实现 `following()`，并把 `supports_following` 置为 `True`；路由、平台下拉与前端按钮会自动出现（可选）
+6. 需要支持直播录制时再实现 `parse_live_target()` / `live_stream()`，并把 `supports_live` 置为 `True`（可选；当前仅抖音实现）
 
 ## Web API
 
@@ -431,15 +470,16 @@ playwright install chromium      # 一键抓取需要，下载浏览器内核
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `GET` | `/` | 首页；按静态资源内容注入版本号与配置里的标题 |
-| `GET` | `/api/status` | 博主总数、当前任务快照、Playwright 是否可用、已注册平台列表 |
+| `GET` | `/api/status` | 博主总数、当前任务快照、Playwright 是否可用、直播是否可用（`live_ready`）、已注册平台列表 |
 | `POST` | `/api/scrape` | 提交一个链接抓取并下载；`range` 为 `all` / `month` |
+| `POST` | `/api/live/record` | 提交直播录制；`url` 为直播间链接或房间号，仅录制视频流 |
 | `POST` | `/api/following` | 读取本机登录账号的关注列表（`platform`，缺省取第一个支持关注列表的平台）；只返回清单，不触发下载 |
 | `GET` | `/api/tasks/<task_id>` | 任务快照（状态、抓取计数、日志、失败列表） |
 | `POST` | `/api/tasks/<task_id>/cancel` | 取消任务 |
 | `GET` | `/api/bloggers` | 按平台分组返回博主列表：`name`（目录名，接口定位用）、`label`（昵称，展示用）、`uid`、`homepage`、`fans`、`dup`（同平台重名标记） |
 | `POST` | `/api/bloggers/<platform>/<name>/update` | 用 `author.json` 里登记的主页链接重新抓取，按 ID 只补新增 |
 | `DELETE` | `/api/bloggers/<platform>/<name>` | 删除博主目录（含 `video/`、`picture/` 与其中的 `.preview/`）；任务进行中拒绝 |
-| `GET` | `/api/bloggers/<platform>/<name>/files` | 博主目录下的图片 / 视频清单（含缩略图与封面地址） |
+| `GET` | `/api/bloggers/<platform>/<name>/files` | 博主目录下的图片 / 视频 / 直播清单（含缩略图、封面地址与 `group` 分组：`image` / `video` / `live`） |
 | `POST` | `/api/covers` | 前端回存视频首帧封面（`platform` / `name` / `path` / `data:image/...`，上限 512KB） |
 | `GET` | `/api/media?path=&thumb=&platform=&name=` | 媒体文件响应，支持区间读取；图片可带 `thumb` 走缩略图，预览图位置由 `platform` / `name` 与媒体类型确定 |
 
@@ -451,7 +491,10 @@ playwright install chromium      # 一键抓取需要，下载浏览器内核
 
 | 现象 | 处理 |
 |---|---|
-| 「下载」按钮灰色 | 未安装 Playwright：`pip install playwright` 与 `playwright install chromium` 后重启；关注模式下还没勾选博主时也是灰色 |
+| 「下载」按钮灰色 | 未安装 Playwright：`pip install playwright` 与 `playwright install chromium` 后重启；关注模式下还没勾选博主时也是灰色；直播模式下未安装 imageio-ffmpeg 时也是灰色 |
+| 直播录制提示未找到 imageio-ffmpeg | 执行 `pip install -r requirements.txt`（或 `pip install imageio-ffmpeg`）安装依赖后重启服务 |
+| 直播录制获取不到流地址 | 确认直播间正在开播、链接或房间号正确；把 `conf/douyin.ini` 的 `headless` 设为 `false` 观察浏览器窗口是否要求登录或验证，登录后再试 |
+| 录到一半中断并提示重连失败 | 检查网络或登录态后重新开始录制；已完成分段保留在 `live/` 目录，调大 `live_reconnect_retry` / `live_reconnect_interval` 可提高弱网下的续录能力 |
 | 提示未登录 / 只抓到少量内容 | 把对应平台段的 `headless` 设为 `false`，重启后在弹出的浏览器窗口扫码 |
 | 点「获取我的关注」提示未登录 | 关注列表只有登录后才可见：把对应平台段的 `headless` 改为 `false`，重启后扫码 |
 | 「获取我的关注」按钮灰色 | 没有平台支持关注列表，或已有任务在执行；也可先确认 Playwright 已安装 |

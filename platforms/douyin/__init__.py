@@ -3,7 +3,7 @@
 
 from core import config
 from platforms.base import Platform
-from platforms.douyin import assemble, scraper
+from platforms.douyin import assemble, live, scraper
 
 
 class DouyinPlatform(Platform):
@@ -11,6 +11,7 @@ class DouyinPlatform(Platform):
     label = '抖音'
     media_label = '抖音作品'
     supports_following = True
+    supports_live = True
 
     def __init__(self):
         self._options = None
@@ -52,6 +53,22 @@ class DouyinPlatform(Platform):
     def following(self, options, on_progress=None, should_stop=None):
         """抓当前登录账号的关注列表（只出链接，不下载）"""
         return scraper.fetch_following(
+            options=options,
+            on_progress=on_progress,
+            should_stop=should_stop,
+            verbose=False,
+        )
+
+    # ---------------- 直播录制 ----------------
+
+    def parse_live_target(self, raw):
+        """解析直播间链接或房间号"""
+        return live.parse_live_target(raw)
+
+    def live_stream(self, target, options, on_progress=None, should_stop=None):
+        """打开直播间，取直播流地址与主播信息"""
+        return live.fetch_live_stream(
+            target,
             options=options,
             on_progress=on_progress,
             should_stop=should_stop,

@@ -43,9 +43,15 @@ def _mtime(target):
         return 0
 
 
+def _is_live(blogger, target):
+    """目标文件是否位于直播录制目录 live/ 下"""
+    inner = _inner(blogger, target).replace('\\', '/')
+    return inner.split('/', 1)[0] == paths.LIVE_DIR_NAME
+
+
 def cover_path(blogger, target, mtime=None):
     """
-    视频预览图（取首帧封面）路径：<博主>/video/.preview/<hash>.jpg
+    视频封面路径：<博主>/video/.preview/<hash>.jpg；直播文件为 live/.preview/
 
     key 由「相对博主目录的路径 + 修改时间」决定：视频被重新下载或覆盖后 key
     变化，旧预览图自然失效。mtime 由调用方传入可省掉一次 stat。
@@ -53,7 +59,8 @@ def cover_path(blogger, target, mtime=None):
     stamp = '{}|{}'.format(_inner(blogger, target),
                            _mtime(target) if mtime is None else mtime)
     key = hashlib.md5(stamp.encode('utf-8')).hexdigest()
-    return paths.preview_file(blogger.key, blogger.name, True, key)
+    return paths.preview_file(blogger.key, blogger.name, True, key,
+                              is_live=_is_live(blogger, target))
 
 
 def thumb_path(blogger, target, size):

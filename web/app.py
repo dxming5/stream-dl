@@ -14,6 +14,7 @@ import collections
 import hashlib
 import importlib.util
 import os
+import re
 import threading
 from urllib.parse import quote
 
@@ -22,6 +23,7 @@ from markupsafe import escape
 
 import platforms  # noqa: F401  导入即注册平台
 from core import paths, registry, config, store
+from core.live import find_ffmpeg, run_live
 from core.pipeline import run as run_pipeline, run_following
 from core.task import Task
 from core.utils import make_dir
@@ -47,11 +49,48 @@ def _scraper_ready():
         return False
 
 
+def _live_ffmpeg_ready():
+    """imageio-ffmpeg 自带 ffmpeg 是否可用（有支持直播的平台时检查）"""
+    if not any(getattr(p, 'supports_live', False)
+               for p in registry.all_platforms()):
+        return False
+    return bool(find_ffmpeg())
+
+
+def _live_platform(raw):
+    """按输入识别直播平台：链接按域名识别，房间号回落到第一个支持直播的平台"""
+    text = (raw or '').strip()
+    match = re.search(r'https?://[^\s]+', text)
+    if match:
+        url = match.group(0)
+        platform = registry.resolve(url)
+        if platform is not None:
+            if not getattr(platform, 'supports_live', False):
+                raise ValueError('「{}」暂未支持直播录制'.format(platform.label))
+            return platform
+        # 抖音分享链接域名可能不在作品抓取匹配规则里，交给支持直播的平台尝试解析
+        for candidate in registry.all_platforms():
+            if not getattr(candidate, 'supports_live', False):
+                continue
+            try:
+                candidate.parse_live_target(url)
+                return candidate
+            except (ValueError, NotImplementedError):
+                continue
+        raise ValueError('无法识别该直播间链接所属平台')
+    for platform in registry.all_platforms():
+        if getattr(platform, 'supports_live', False):
+            return platform
+    raise ValueError('当前没有支持直播录制的平台')
+
+
 def _run_task(task, url, month_days):
     """后台线程：按任务模式执行，异常必须兜住，否则前端会一直轮询"""
     global _ACTIVE
     try:
-        if task.mode == 'following':
+        if task.mode == 'live':
+            run_live(url, task)
+        elif task.mode == 'following':
             run_following(task.platform_key, task)
         else:
             run_pipeline(url, month_days, task)
@@ -106,6 +145,24 @@ def _start_platform_task(platform_key, mode='following'):
         _ACTIVE = task
 
     threading.Thread(target=_run_task, args=(task, '', 0), daemon=True).start()
+    return task, ''
+
+
+def _start_live_task(raw, platform):
+    """创建并启动直播录制任务；已有任务时返回 (None, 原因)"""
+    global _ACTIVE
+    with _LOCK:
+        if _ACTIVE is not None and _ACTIVE.is_running():
+            return None, '已有任务在执行，请等待或先取消'
+        task = Task(target=raw,
+                    platform_key=platform.key,
+                    platform_label=platform.label,
+                    mode='live')
+        _TASKS[task.id] = task
+        _trim_tasks()
+        _ACTIVE = task
+
+    threading.Thread(target=_run_task, args=(task, raw, 0), daemon=True).start()
     return task, ''
 
 
@@ -188,8 +245,10 @@ def create_app():
             'blogger_count': count,
             'active_task': active,
             'scrape_ready': _scraper_ready(),
+            'live_ready': _scraper_ready() and _live_ffmpeg_ready(),
             'platforms': [{'key': p.key, 'label': p.label,
-                           'following': bool(getattr(p, 'supports_following', False))}
+                           'following': bool(getattr(p, 'supports_following', False)),
+                           'live': bool(getattr(p, 'supports_live', False))}
                           for p in registry.all_platforms()],
         })
 
@@ -223,6 +282,36 @@ def create_app():
         month_days = (platform.options().get('month_days') or 30) if want_month else 0
 
         task, error = _start_task(raw, month_days)
+        if not task:
+            return jsonify({'error': error}), 409
+        return jsonify({'task_id': task.id, 'task': task.snapshot()}), 202
+
+    # ---------------- 直播录制 ----------------
+
+    @app.post('/api/live/record')
+    def api_live_record():
+        """按直播间链接或房间号录制视频流"""
+        payload = request.get_json(silent=True) or {}
+        raw = (payload.get('url') or payload.get('room') or '').strip()
+        if not raw:
+            return jsonify({'error': '请先填写直播间链接或房间号'}), 400
+        if not _scraper_ready():
+            return jsonify({
+                'error': '未安装 playwright：请执行 pip install playwright '
+                         '与 playwright install chromium 后重启服务'
+            }), 503
+        try:
+            platform = _live_platform(raw)
+            platform.parse_live_target(raw)
+        except ValueError as error:
+            return jsonify({'error': str(error)}), 400
+        if not find_ffmpeg():
+            return jsonify({
+                'error': '未找到 imageio-ffmpeg 内置的 ffmpeg：'
+                         '请执行 pip install imageio-ffmpeg 后重启服务'
+            }), 503
+
+        task, error = _start_live_task(raw, platform)
         if not task:
             return jsonify({'error': error}), 409
         return jsonify({'task_id': task.id, 'task': task.snapshot()}), 202
@@ -350,9 +439,18 @@ def create_app():
                 mtime = int(info.st_mtime)
                 rel = paths.relative(full)
                 kind = 'video' if lower.endswith(VIDEO_EXTS) else 'image'
+                inner = paths.inner_path(blogger.key, blogger.name, full).replace('\\', '/')
+                folder = inner.split('/', 1)[0] if '/' in inner else ''
+                if folder == paths.LIVE_DIR_NAME:
+                    group = 'live'
+                elif folder == paths.PICTURE_DIR_NAME:
+                    group = 'image'
+                else:
+                    group = 'video'
                 item = {
                     'name': file_name,
                     'kind': kind,
+                    'group': group,
                     'size': info.st_size,
                     'mtime': mtime,
                     'rel': rel,

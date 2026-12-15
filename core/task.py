@@ -32,6 +32,7 @@ class Task(object):
         self.scrape_count = 0
         self.following = []            # 关注列表结果（结束时一次性写入）
         self.following_count = 0
+        self.live = {}                 # 直播录制统计（昵称/段数/大小/已录时长等）
         # 日志只保留尾部（限制快照体积），累计写入条数单独记，前端据此增量取用
         self.logs = collections.deque(maxlen=LOG_LIMIT)
         self.log_total = 0
@@ -98,6 +99,14 @@ class Task(object):
                 message = (event.get('message') or '').strip()
                 if message and (not self.logs or self.logs[-1] != message):
                     self._log('关注列表：{}'.format(message))
+            elif stage == 'live':
+                self.phase = 'live'
+                stats = event.get('stats')
+                if isinstance(stats, dict):
+                    self.live = dict(stats)
+                message = (event.get('message') or '').strip()
+                if message and (not self.logs or self.logs[-1] != message):
+                    self._log(message)
             elif stage == 'notice':
                 message = (event.get('message') or '').strip()
                 if message:
@@ -142,6 +151,7 @@ class Task(object):
                 'status': self.status,
                 'following': list(self.following),
                 'following_count': self.following_count,
+                'live': dict(self.live),
                 'logs': logs,
                 'log_total': self.log_total,
                 'failures': list(self.failures),

@@ -98,7 +98,7 @@ if ($running) {
 # ---------------------------------------------------------------- 2. 依赖检查
 Write-Step '检查依赖'
 
-$probe = "import importlib.util as u; mods=['flask','playwright','PIL','pypinyin','pillow_heif','PyInstaller']; print(','.join(m for m in mods if u.find_spec(m) is None))"
+$probe = "import importlib.util as u; mods=['flask','playwright','PIL','pypinyin','pillow_heif','imageio_ffmpeg','PyInstaller']; print(','.join(m for m in mods if u.find_spec(m) is None))"
 $missing = (& $Python -c $probe).Trim()
 if ($LASTEXITCODE -ne 0) { throw '探测依赖失败，请确认 Python 环境可用' }
 
@@ -147,6 +147,7 @@ $pyiArgs = @(
     '--add-data', "$StaticDir;static"
     '--collect-all', 'playwright'
     '--collect-all', 'pypinyin'
+    '--collect-all', 'imageio_ffmpeg'
     '--hidden-import', '_pillow_heif'
     '--distpath', $ScriptRoot
     '--workpath', $WorkDir

@@ -5,3 +5,5 @@ playwright>=1.40
 pillow-heif>=0.10.0
 # 博主列表按拼音排序用
 pypinyin>=0.49
+# 直播录制用：自带 ffmpeg，无需单独安装
+imageio-ffmpeg>=0.4.9
