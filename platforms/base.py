@@ -35,7 +35,7 @@ class Platform(object):
         supports_following / following()
                        抓当前登录账号的关注列表（只出链接，不下载）
         supports_live / parse_live_target / live_stream()
-                       直播录制：识别直播间输入并获取直播流地址
+                       直播录制：识别博主主页 / 直播间输入并获取直播流地址
     """
 
     key = ''
@@ -135,11 +135,11 @@ class Platform(object):
         raise NotImplementedError('该平台暂未支持抓取关注列表')
 
     def parse_live_target(self, raw):
-        """解析直播间链接或房间号；无法识别时抛出带提示的 ValueError"""
+        """解析博主主页链接；无法识别时抛出带提示的 ValueError"""
         raise NotImplementedError('该平台暂未支持直播录制')
 
     def live_stream(self, target, options, on_progress=None, should_stop=None):
-        """打开直播间并获取直播流地址与主播信息
+        """打开博主主页 / 直播间并获取直播流地址与主播信息
 
         Returns:
             dict: 至少包含 stream_url，以及 nickname / user_id / user_url /

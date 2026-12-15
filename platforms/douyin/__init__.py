@@ -62,11 +62,11 @@ class DouyinPlatform(Platform):
     # ---------------- 直播录制 ----------------
 
     def parse_live_target(self, raw):
-        """解析直播间链接或房间号"""
+        """解析博主主页链接"""
         return live.parse_live_target(raw)
 
     def live_stream(self, target, options, on_progress=None, should_stop=None):
-        """打开直播间，取直播流地址与主播信息"""
+        """打开博主主页、进入直播间，取直播流地址与主播信息"""
         return live.fetch_live_stream(
             target,
             options=options,

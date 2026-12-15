@@ -288,9 +288,8 @@ textarea {
   min-width: 220px;
 }
 
-/* 主页链接 / 直播间输入框：与关注模式的操作框同高（--field-h） */
-#userUrl,
-#liveUrl {
+/* 主页链接输入框：与关注模式的操作框同高（--field-h） */
+#userUrl {
   min-height: var(--field-h, 96px);
 }
 
@@ -465,18 +464,6 @@ summary {
 .actions-row .select,
 .actions-row button {
   height: 38px;
-}
-
-/* 直播录制实时状态：已录时长、分段数与文件大小 */
-.live-stats {
-  margin-top: 8px;
-  padding: 7px 10px;
-  background: #12161d;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  font-family: "Cascadia Mono", Consolas, monospace;
-  font-size: 12px;
-  color: var(--text-dim);
 }
 
 /* 关注列表下拉浮层：紧贴操作框下沿弹出，展开不影响页面高度 */

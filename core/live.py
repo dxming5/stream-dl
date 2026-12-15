@@ -24,6 +24,8 @@ PART_NAME_RE = re.compile(r'^\d{4}-\d{2}-\d{2} \d{2}\.\d{2}\.\d{2}\.part$')
 UID_CLEAN_RE = re.compile(r'[^A-Za-z0-9_-]+')
 # 一次连接持续超过该秒数后，重连计数清零（避免长时间直播偶发断流累积耗尽重试）
 RECONNECT_RESET_SECONDS = 30
+# 传给 ffmpeg -headers 的 Cookie 长度上限：超过 ffmpeg 会报 overlong headers
+MAX_COOKIE_HEADER = 1024
 
 
 # ---------------- 通用小工具 ----------------
@@ -107,7 +109,10 @@ def build_ffmpeg_args(ffmpeg, info, segment_seconds, start_time,
     referer = headers.get('Referer') or 'https://live.douyin.com/'
     args += ['-referer', referer]
     cookie = headers.get('Cookie')
-    if cookie:
+    # ffmpeg 内置 HTTP 客户端对请求头长度有硬上限，超长会直接报
+    # "overlong headers / Invalid argument"；过长或含换行的 Cookie 直接丢弃
+    if cookie and len(cookie) <= MAX_COOKIE_HEADER and '\r' not in cookie \
+            and '\n' not in cookie:
         args += ['-headers', 'Cookie: {}\r\n'.format(cookie)]
     args += ['-i', info['stream_url'],
              '-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy']
@@ -177,10 +182,10 @@ class LiveRecorder(object):
         self.live_dir = ''
         self.files = []                 # 本次任务已完成的分段文件名
         self.start_ts = time.time()
+        self.record_start_ts = 0.0     # 首个 ffmpeg 会话开始时间（已录时长从这时算）
         self.baseline_size = 0
         self.retry_count = 0
         self.session_no = 0
-        self.last_stats_ts = 0.0
         self.end_reason = ''
 
     # ---------------- 回调 ----------------
@@ -211,6 +216,12 @@ class LiveRecorder(object):
                         or 'room')
             uid = 'live_' + str(fallback)
         uid = UID_CLEAN_RE.sub('_', uid)[:128] or 'live_room'
+        if not nickname and info.get('user_url'):
+            # 主页资料接口偶发不给昵称时，按 sec_uid 复用已登记的博主目录名，
+            # 不要另建「直播间」目录或把原目录改名成无效昵称
+            existing = store.find_by_uid(self.platform.key, uid)
+            if existing is not None:
+                nickname = existing.nickname
         folder = safe_name(nickname) or '直播间'
         blogger, created, renamed = store.attach(self.platform.key, folder, uid)
         if not blogger:
@@ -317,36 +328,18 @@ class LiveRecorder(object):
         if self.live_dir:
             size = max(0, _dir_size(self.live_dir) - self.baseline_size)
         active = len(self._list_parts())
-        nickname = ''
-        if self.blogger is not None:
-            nickname = self.blogger.nickname
-        elif self.info:
-            nickname = self.info.get('nickname') or ''
-        info = self.info or {}
         return {
-            'nickname': nickname,
-            'room_id': info.get('room_id') or self.target.get('room_id') or '',
-            'web_rid': info.get('web_rid') or self.target.get('web_rid') or '',
             'segments': len(self.files) + active,
-            'files': list(self.files),
             'size': int(size),
-            'elapsed': int(time.time() - self.start_ts),
-            'stream_kind': info.get('stream_kind') or '',
+            'elapsed': int(time.time()
+                           - (self.record_start_ts or self.start_ts)),
         }
 
     def emit(self, message=''):
-        """写日志并刷新任务里的直播统计"""
-        event = {'stage': 'live', 'stats': self._stats()}
+        """写日志"""
+        message = (message or '').strip()
         if message:
-            event['message'] = message
-        self.task.push(event)
-
-    def _emit_stats(self, force=False):
-        now = time.time()
-        if not force and now - self.last_stats_ts < 1.0:
-            return
-        self.last_stats_ts = now
-        self.task.push({'stage': 'live', 'stats': self._stats()})
+            self.task.push({'stage': 'live', 'message': message})
 
     def _progress_log(self):
         stats = self._stats()
@@ -383,6 +376,8 @@ class LiveRecorder(object):
     def _record_session(self, info):
         """启动一次 ffmpeg 录制并监控到结束/取消/达到上限"""
         session_start = time.time()
+        if not self.record_start_ts:
+            self.record_start_ts = session_start
         start_time = time.strftime(TIME_FMT, time.localtime(session_start))
         try:
             proc, tail = self._start_ffmpeg(info, start_time)
@@ -392,9 +387,8 @@ class LiveRecorder(object):
 
         self.session_no += 1
         if self.session_no == 1:
-            self.emit('开始录制：{}（{}）'.format(
-                (self.info or {}).get('nickname') or self.blogger.nickname,
-                'FLV' if (info.get('stream_kind') or 'flv') == 'flv' else 'HLS'))
+            self.emit('开始录制：{}'.format(
+                (self.info or {}).get('nickname') or self.blogger.nickname))
         else:
             self.emit('已重新连接直播流，继续录制（第 {} 次连接）'.format(self.session_no))
 
@@ -417,7 +411,8 @@ class LiveRecorder(object):
             if self.segment_seconds > 0 and now - last_rename_check >= 0.5:
                 last_rename_check = now
                 self._finalize_closed_parts()
-            if self.max_duration and (now - self.start_ts) >= self.max_duration:
+            if self.max_duration and (now - (self.record_start_ts
+                                             or self.start_ts)) >= self.max_duration:
                 limit_reason = '达到最长录制时长'
                 graceful = _stop_ffmpeg(proc)
                 rc = proc.returncode
@@ -427,14 +422,12 @@ class LiveRecorder(object):
                 graceful = _stop_ffmpeg(proc)
                 rc = proc.returncode
                 break
-            self._emit_stats()
             if now - last_log >= self.progress_seconds:
                 last_log = now
                 self._progress_log()
             time.sleep(0.5)
 
         self._finish_parts(graceful=graceful)
-        self._emit_stats(force=True)
         if stopped:
             return {'kind': 'stopped', 'graceful': graceful,
                     'session_seconds': time.time() - session_start}
@@ -572,7 +565,6 @@ class LiveRecorder(object):
             self._cleanup_created_if_empty()
             self.task.mark('error', '直播录制结束：未录到任何内容（直播可能已结束或流地址不可用）')
             return
-        self.emit()
         suffix = '（{}）'.format(self.end_reason) if self.end_reason else ''
         self.task.mark('done', '直播录制完成：{}{}'.format(saved, suffix))
 

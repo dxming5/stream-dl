@@ -58,7 +58,7 @@ def _live_ffmpeg_ready():
 
 
 def _live_platform(raw):
-    """按输入识别直播平台：链接按域名识别，房间号回落到第一个支持直播的平台"""
+    """按输入识别直播平台：链接按域名识别，裸 sec_uid 回落到支持直播的平台"""
     text = (raw or '').strip()
     match = re.search(r'https?://[^\s]+', text)
     if match:
@@ -77,7 +77,7 @@ def _live_platform(raw):
                 return candidate
             except (ValueError, NotImplementedError):
                 continue
-        raise ValueError('无法识别该直播间链接所属平台')
+        raise ValueError('无法识别该链接所属平台，请粘贴博主主页链接')
     for platform in registry.all_platforms():
         if getattr(platform, 'supports_live', False):
             return platform
@@ -164,6 +164,34 @@ def _start_live_task(raw, platform):
 
     threading.Thread(target=_run_task, args=(task, raw, 0), daemon=True).start()
     return task, ''
+
+
+def _submit_live(raw, platform=None):
+    """校验直播输入并启动直播任务（直播表单与博主列表「录制」共用）
+
+    Returns:
+        tuple: (task, error, status_code)
+    """
+    if not raw:
+        return None, '请先填写博主主页链接', 400
+    if not _scraper_ready():
+        return None, ('未安装 playwright：请执行 pip install playwright '
+                      '与 playwright install chromium 后重启服务'), 503
+    try:
+        if platform is None:
+            platform = _live_platform(raw)
+        elif not getattr(platform, 'supports_live', False):
+            raise ValueError('「{}」暂未支持直播录制'.format(platform.label))
+        platform.parse_live_target(raw)
+    except ValueError as error:
+        return None, str(error), 400
+    if not find_ffmpeg():
+        return None, ('未找到 imageio-ffmpeg 内置的 ffmpeg：'
+                      '请执行 pip install imageio-ffmpeg 后重启服务'), 503
+    task, error = _start_live_task(raw, platform)
+    if not task:
+        return None, error, 409
+    return task, '', 202
 
 
 def _static_stamp(static_folder):
@@ -290,30 +318,12 @@ def create_app():
 
     @app.post('/api/live/record')
     def api_live_record():
-        """按直播间链接或房间号录制视频流"""
+        """按博主主页链接录制视频流"""
         payload = request.get_json(silent=True) or {}
         raw = (payload.get('url') or payload.get('room') or '').strip()
-        if not raw:
-            return jsonify({'error': '请先填写直播间链接或房间号'}), 400
-        if not _scraper_ready():
-            return jsonify({
-                'error': '未安装 playwright：请执行 pip install playwright '
-                         '与 playwright install chromium 后重启服务'
-            }), 503
-        try:
-            platform = _live_platform(raw)
-            platform.parse_live_target(raw)
-        except ValueError as error:
-            return jsonify({'error': str(error)}), 400
-        if not find_ffmpeg():
-            return jsonify({
-                'error': '未找到 imageio-ffmpeg 内置的 ffmpeg：'
-                         '请执行 pip install imageio-ffmpeg 后重启服务'
-            }), 503
-
-        task, error = _start_live_task(raw, platform)
+        task, error, status = _submit_live(raw)
         if not task:
-            return jsonify({'error': error}), 409
+            return jsonify({'error': error}), status
         return jsonify({'task_id': task.id, 'task': task.snapshot()}), 202
 
     # ---------------- 关注列表 ----------------
@@ -383,6 +393,7 @@ def create_app():
             total += len(items)
             groups.append({'platform': platform.key,
                            'label': platform.label,
+                           'live': bool(getattr(platform, 'supports_live', False)),
                            'items': items})
         return jsonify({'groups': groups, 'total': total})
 
@@ -409,6 +420,28 @@ def create_app():
         task, error = _start_task(home, 0)
         if not task:
             return jsonify({'error': error}), 409
+        return jsonify({'task_id': task.id, 'task': task.snapshot()}), 202
+
+    @app.post('/api/bloggers/<platform_key>/<name>/live')
+    def api_blogger_live(platform_key, name):
+        """用博主目录登记的主页链接启动直播录制"""
+        blogger = store.blogger(platform_key, name)
+        if not blogger:
+            return jsonify({'error': '博主不存在'}), 404
+        platform = registry.get(platform_key)
+        if platform is None or not getattr(platform, 'supports_live', False):
+            return jsonify({'error': '该平台暂未支持直播录制'}), 400
+
+        home = blogger.read_record()['url']
+        if not home:
+            return jsonify({
+                'error': '该博主目录缺少记录文件（author.json），'
+                         '请重新粘贴主页链接抓取一次以登记'
+            }), 400
+
+        task, error, status = _submit_live(home, platform)
+        if not task:
+            return jsonify({'error': error}), status
         return jsonify({'task_id': task.id, 'task': task.snapshot()}), 202
 
     @app.delete('/api/bloggers/<platform_key>/<name>')
