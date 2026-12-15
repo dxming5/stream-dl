@@ -184,8 +184,6 @@ _PLATFORM_DEFAULTS = {
     'live_cache_mb': '100',
     'live_segment_mb': '2048',
     'live_wait_seconds': '30',
-    'live_max_duration': '0',
-    'live_max_size_mb': '0',
     'live_reconnect_retry': '5',
     'live_reconnect_interval': '5.0',
     'live_progress_seconds': '30',
@@ -229,7 +227,7 @@ def platform_settings(key):
               proxy / timeout_ms / following_max_scroll / following_limit /
               following_interval / referer / accept /
               live_cache_mb / live_segment_mb / live_wait_seconds /
-              live_max_duration / live_max_size_mb / live_reconnect_retry / live_reconnect_interval /
+              live_reconnect_retry / live_reconnect_interval /
               live_progress_seconds
     """
     fallback = _PLATFORM_DEFAULTS
@@ -278,8 +276,6 @@ def platform_settings(key):
         'live_cache_mb': number('live_cache_mb', 1),
         'live_segment_mb': number('live_segment_mb', 0),
         'live_wait_seconds': number('live_wait_seconds', 5),
-        'live_max_duration': number('live_max_duration', 0),
-        'live_max_size_mb': number('live_max_size_mb', 0),
         'live_reconnect_retry': number('live_reconnect_retry', 0),
         'live_reconnect_interval': decimal('live_reconnect_interval', 0.0),
         'live_progress_seconds': number('live_progress_seconds', 1),

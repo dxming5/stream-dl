@@ -73,6 +73,76 @@ def find_ffmpeg():
     return ''
 
 
+_REMUX_LOCK = threading.Lock()
+
+
+def is_fragmented_mp4(path):
+    """是否为 fragmented MP4：moof 分片出现在 mdat 之前（moov 没有时长索引）"""
+    try:
+        total = os.path.getsize(path)
+        with open(path, 'rb') as handle:
+            pos = 0
+            while pos + 8 <= total:
+                handle.seek(pos)
+                header = handle.read(16)
+                if len(header) < 8:
+                    return False
+                size = struct.unpack_from('>I', header, 0)[0]
+                box_type = header[4:8]
+                if size == 1:
+                    if len(header) < 16:
+                        return False
+                    size = struct.unpack_from('>Q', header, 8)[0]
+                    head = 16
+                elif size == 0:
+                    size = total - pos
+                    head = 8
+                else:
+                    head = 8
+                if size < head:
+                    return False
+                if box_type == b'moof':
+                    return True
+                if box_type == b'mdat':
+                    return False
+                pos += size
+    except OSError:
+        return False
+    return False
+
+
+def _remux_to_faststart(src, dst, ffmpeg):
+    """把 fragmented MP4 重封装为 moov 前置的标准 MP4（-c copy，不转码）
+
+    先写同目录临时文件，成功后再原子替换到 dst；失败清理临时文件并抛异常。
+    """
+    folder = os.path.dirname(src) or '.'
+    temp = os.path.join(folder, '.remux-{}-{}.tmp'.format(
+        os.getpid(), threading.get_ident()))
+    cmd = [ffmpeg, '-hide_banner', '-loglevel', 'error', '-y',
+           '-i', os.path.basename(src),
+           '-map', '0', '-c', 'copy',
+           '-movflags', '+faststart', '-f', 'mp4',
+           os.path.basename(temp)]
+    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0
+    try:
+        result = subprocess.run(cmd, cwd=folder, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.PIPE, creationflags=flags)
+        if result.returncode != 0 or not os.path.isfile(temp) \
+                or os.path.getsize(temp) == 0:
+            detail = (result.stderr or b'').decode('utf-8', 'replace').strip()
+            raise RuntimeError(detail.splitlines()[-1] if detail
+                               else 'ffmpeg 退出码 {}'.format(result.returncode))
+        os.replace(temp, dst)
+    except Exception:
+        try:
+            if os.path.exists(temp):
+                os.remove(temp)
+        except OSError:
+            pass
+        raise
+
+
 def _dir_size(folder):
     """目录下直接子文件的总大小（不递归，跳过隐藏目录与隐藏文件）"""
     total = 0
@@ -301,8 +371,6 @@ class LiveRecorder(object):
 
         self.cache_bytes = max(1, int(options.get('live_cache_mb') or 100)) * 1024 * 1024
         self.segment_bytes = max(0, int(options.get('live_segment_mb') or 0)) * 1024 * 1024
-        self.max_duration = max(0, int(options.get('live_max_duration') or 0))
-        self.max_size_bytes = max(0, float(options.get('live_max_size_mb') or 0)) * 1024 * 1024
         self.max_retry = max(0, int(options.get('live_reconnect_retry') or 0))
         self.retry_interval = max(0.0, float(options.get('live_reconnect_interval') or 0))
         self.progress_seconds = max(1, int(options.get('live_progress_seconds') or 30))
@@ -401,24 +469,43 @@ class LiveRecorder(object):
         return found
 
     def _finalize_part(self, part_path):
-        """把已收尾的 .part 改名为 .mp4；目标已存在时保留 .part 不覆盖"""
+        """把已收尾的 .part 改名为 .mp4；目标已存在时保留 .part 不覆盖
+
+        先重封装为带 moov 索引的标准 MP4 再落到最终文件名，浏览器预览可
+        直接取封面与拖动；重封装失败时退回直接改名（原文件仍可播放）。
+        """
         name = os.path.basename(part_path)
         stem = name[:-5] if name.lower().endswith('.part') else name
         final = paths.live_path(self.platform.key, self.blogger.name, stem)
         if os.path.exists(final):
             self.emit('目标文件已存在，保留临时文件：live/{}'.format(name))
             return ''
-        last_error = None
-        for _ in range(30):
+        converted = False
+        if is_fragmented_mp4(part_path):
+            self.emit('正在整理分段以便快速预览：live/{}.mp4'.format(stem))
             try:
-                os.rename(part_path, final)
-                break
-            except OSError as exc:
-                last_error = exc
-                time.sleep(0.1)
+                with _REMUX_LOCK:
+                    _remux_to_faststart(part_path, final, self.ffmpeg)
+                converted = True
+            except Exception as exc:
+                self.emit('分段整理失败，保留原始文件：live/{}（{}）'.format(name, exc))
+        if converted:
+            try:
+                os.remove(part_path)
+            except OSError:
+                pass
         else:
-            self.emit('分段改名失败：live/{}（{}）'.format(name, last_error))
-            return ''
+            last_error = None
+            for _ in range(30):
+                try:
+                    os.rename(part_path, final)
+                    break
+                except OSError as exc:
+                    last_error = exc
+                    time.sleep(0.1)
+            else:
+                self.emit('分段改名失败：live/{}（{}）'.format(name, last_error))
+                return ''
         if os.path.basename(final) not in self.files:
             self.files.append(os.path.basename(final))
             self.emit('分段完成：live/{}'.format(os.path.basename(final)))
@@ -475,8 +562,8 @@ class LiveRecorder(object):
 
     def _progress_log(self):
         stats = self._stats()
-        self.emit('录制中：已录 {}，{} 段，{}'.format(
-            format_clock(stats['elapsed']), stats['segments'],
+        self.emit('录制中：已录 {}，{}'.format(
+            format_clock(stats['elapsed']),
             format_size(stats['size'])))
 
     # ---------------- 单个 ffmpeg 会话 ----------------
@@ -532,7 +619,6 @@ class LiveRecorder(object):
             self.emit('已重新连接直播流，继续录制（第 {} 次连接）'.format(self.session_no))
 
         stopped = False
-        limit_reason = ''
         graceful = True
         rc = None
         last_log = session_start
@@ -547,42 +633,28 @@ class LiveRecorder(object):
             if rc is not None:
                 break
             now = time.time()
-            if self.segment_bytes > 0 and now - last_rename_check >= 0.5:
+            if self.segment_bytes > 0 and now - last_rename_check >= 2:
                 last_rename_check = now
                 self._finalize_closed_parts()
             if writer.error:
                 graceful = _stop_ffmpeg(proc)
                 rc = proc.returncode
                 break
-            if self.max_duration and (now - (self.record_start_ts
-                                             or self.start_ts)) >= self.max_duration:
-                limit_reason = '达到最长录制时长'
-                graceful = _stop_ffmpeg(proc)
-                rc = proc.returncode
-                break
-            if self.max_size_bytes and self._stats()['size'] >= self.max_size_bytes:
-                limit_reason = '达到最大录制大小'
-                graceful = _stop_ffmpeg(proc)
-                rc = proc.returncode
-                break
             if now - last_log >= self.progress_seconds:
                 last_log = now
                 self._progress_log()
-            time.sleep(0.5)
+            time.sleep(2)
 
         # 等缓存层把管道里剩余数据落盘并关闭 .part，再统一收尾
         writer_thread.join(timeout=20)
         if writer_thread.is_alive():
             graceful = False
         self._finish_parts(graceful=graceful)
-        if writer.error and not stopped and not limit_reason:
+        if writer.error and not stopped:
             return {'kind': 'fatal', 'error': '写盘失败：{}'.format(writer.error),
                     'session_seconds': time.time() - session_start}
         if stopped:
             return {'kind': 'stopped', 'graceful': graceful,
-                    'session_seconds': time.time() - session_start}
-        if limit_reason:
-            return {'kind': 'limit', 'reason': limit_reason, 'graceful': graceful,
                     'session_seconds': time.time() - session_start}
         if rc == 0:
             return {'kind': 'ended', 'exit_code': rc,
@@ -669,9 +741,6 @@ class LiveRecorder(object):
             kind = result.get('kind')
             if kind == 'stopped':
                 cancelled = True
-                break
-            if kind == 'limit':
-                self.end_reason = result.get('reason') or '达到录制上限'
                 break
             if kind == 'ended':
                 self.end_reason = '直播已结束'

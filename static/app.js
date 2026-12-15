@@ -223,7 +223,7 @@
     var record = $('recordBtn');
     record.disabled = busy || !state.liveReady;
     record.title = state.liveReady
-      ? '用上方链接录制直播（仅支持单个抖音博主主页链接）'
+      ? '用上方链接录直播（仅支持单个抖音博主主页链接）'
       : '直播录制不可用：缺少 Playwright 或 imageio-ffmpeg';
   }
 
@@ -341,7 +341,7 @@
       return;
     }
     if (urls.length > 1) {
-      toast('直播录制一次只能填写一个博主主页链接', true);
+      toast('录直播一次只能填写一个博主主页链接', true);
       $('userUrl').focus();
       return;
     }
@@ -357,7 +357,7 @@
     try {
       var data = await postJSON('/api/live/record', { url: urls[0] });
       beginTask(data.task);
-      toast('已开始直播录制，浏览器启动后会从主页进入直播间');
+      toast('已开始录直播，浏览器启动后会从主页进入直播间');
     } catch (error) {
       syncDownloadBtn();
       toast(error.message, true);
@@ -827,7 +827,7 @@
     if (canLive) {
       record = document.createElement('button');
       record.className = 'ghost';
-      record.textContent = '录制';
+      record.textContent = '录直播';
       record.title = '';
       if (!item.homepage) {
         record.disabled = true;
@@ -890,7 +890,7 @@
     try {
       var data = await postJSON(bloggerBase(platform, name) + '/live');
       beginTask(data.task);
-      toast('开始录制 ' + (display || name) + ' 的直播，正在打开主页查找直播入口');
+      toast('开始录直播 ' + (display || name) + ' 的直播，正在打开主页查找直播入口');
     } catch (error) {
       toast(error.message, true);
     }

@@ -247,9 +247,9 @@ powershell -ExecutionPolicy Bypass -File .\package\build.ps1 -InstallDeps
 - 判断「没有下一页」只看接口的 `has_more`。滚动后如果目标接口还有请求在飞、或页面还显示加载骨架，会一直等（每次翻页最多 `page_load_timeout` 秒）且不计入「无新增」，避免弱网、风控验证把还在一半的抓取提前判死；结束时 `has_more` 仍非 0 会明确提示「可能未抓全」，不会当成正常抓完
 - **关注列表**：不手工构造请求，打开 `https://www.douyin.com/user/self?showTab=following` 后监听 `/aweme/v1/web/user/following/list/` 的响应体，滚动触发翻页；接口一直没响应时退化为扫描页面上的用户链接
 - **直播录制**：复用 `.pw_profile/douyin` 登录态，用后台标签页打开博主主页，监听 `/aweme/v1/web/user/profile/` 取主播资料；直播入口按「头像直播链接 → 首屏 HTML / 资料接口的 `web_rid` / `room_id` → 点击『直播中』文字」依次探测，进直播间后监听 `/webcast/room/...` 接口响应与页面的 flv / m3u8 请求取流地址，取到即关闭浏览器，由 ffmpeg 以 `-c copy` 拉流录制（不转码）；主播身份由主页 `sec_uid` 确定，作品与直播共用目录
-- **直播分段与命名**：ffmpeg 以 `-c copy` 输出 fragmented mp4 到管道，由内存缓存层按 `live_cache_mb`（默认 100 MB）攒够后一次性顺序写入 `.part`；当前分段写入量达到 `live_segment_mb`（默认 2048 MB = 2 GB）时，在关键帧分片边界拆分新分段，并把初始化段补写到新分段开头，保证每段可独立播放；分段按开始时间命名，收尾后改名为 `.mp4`（预览只显示完成的 `.mp4`）
+- **直播分段与命名**：ffmpeg 以 `-c copy` 输出 fragmented mp4 到管道，由内存缓存层按 `live_cache_mb`（默认 100 MB）攒够后一次性顺序写入 `.part`；当前分段写入量达到 `live_segment_mb`（默认 2048 MB = 2 GB）时，在关键帧分片边界拆分新分段，并把初始化段补写到新分段开头，保证每段可独立播放；分段收尾时用内置 ffmpeg 把 fragmented mp4 重封装为 moov 前置的标准 mp4（`-c copy` 不转码，失败则保留原文件直接改名），再以 `.mp4` 落盘（预览只显示完成的 `.mp4`）
 - **直播断流重连**：单次 ffmpeg 进程退出且非直播自然结束时，按 `live_reconnect_interval` 间隔重新获取流地址并启动新 ffmpeg，生成新时间分段的文件；连续失败超过 `live_reconnect_retry` 次结束任务并保留已完成分段；单次连接持续超过 30 秒后重连计数清零
-- **直播结束条件**：手动取消、直播自然结束（ffmpeg 正常退出）、达到 `live_max_duration` 或 `live_max_size_mb` 上限；停止时先向 ffmpeg 发送 `q` 让它写完剩余分片，缓存层落盘并关闭 `.part` 后再统一改名收尾，超时才终止/强杀并清理未完成的 `.part`
+- **直播结束条件**：手动取消、直播自然结束（ffmpeg 正常退出）；停止时先向 ffmpeg 发送 `q` 让它写完剩余分片，缓存层落盘并关闭 `.part` 后再统一改名收尾，超时才终止/强杀并清理未完成的 `.part`
 
 ## 小红书说明
 
@@ -348,8 +348,6 @@ powershell -ExecutionPolicy Bypass -File .\package\build.ps1 -InstallDeps
 | `douyin.ini` | `live_cache_mb` | `100` | 写盘前的内存缓存（MB）：达到后一次性顺序写入当前分段 |
 | `douyin.ini` | `live_segment_mb` | `2048` | 单个分段容量阈值（MB，默认 2 GB），达到后拆分；`0` 表示不拆分 |
 | `douyin.ini` | `live_wait_seconds` | `30` | 查找直播入口、等待直播流地址的最长秒数（两次查找各自计时） |
-| `douyin.ini` | `live_max_duration` | `0` | 单次录制最长时长（秒），`0` 表示不限 |
-| `douyin.ini` | `live_max_size_mb` | `0` | 单次录制总大小上限（MB），`0` 表示不限 |
 | `douyin.ini` | `live_reconnect_retry` | `5` | 断流后最大重连次数 |
 | `douyin.ini` | `live_reconnect_interval` | `5.0` | 重连间隔（秒） |
 | `douyin.ini` | `live_progress_seconds` | `30` | 录制进度日志输出间隔（秒） |
