@@ -12,6 +12,7 @@ ffmpeg 拉流录制到 <博主>/live/{开始时间}.mp4（与 video/、picture/ 
 import collections
 import os
 import re
+import struct
 import subprocess
 import threading
 import time
@@ -91,12 +92,11 @@ def _dir_size(folder):
     return total
 
 
-def build_ffmpeg_args(ffmpeg, info, segment_seconds, start_time,
-                      segment_pattern='', single_part=''):
-    """构造 ffmpeg 录制命令（输出文件名相对 live/ 目录，由 cwd 定位）
+def build_ffmpeg_args(ffmpeg, info):
+    """构造 ffmpeg 拉流命令：输出 fragmented mp4 到 stdout，由内存缓存层落盘
 
-    分段时用 segment muxer + strftime，每段按该段开始时间命名，先写 .part，
-    该段收尾后再改名为 .mp4；不分段时输出单个以开录时间命名的 .part。
+    stdout 不可寻址，所以用 empty_moov + 关键帧分片；缓存层按 moof/mdat
+    分片边界拆分，拆分时把开头的初始化段补写到新分段。
     """
     headers = info.get('headers') or {}
     args = [ffmpeg, '-hide_banner', '-loglevel', 'error', '-y']
@@ -115,22 +115,15 @@ def build_ffmpeg_args(ffmpeg, info, segment_seconds, start_time,
             and '\n' not in cookie:
         args += ['-headers', 'Cookie: {}\r\n'.format(cookie)]
     args += ['-i', info['stream_url'],
-             '-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy']
-    if segment_seconds and int(segment_seconds) > 0:
-        pattern = segment_pattern or paths.LIVE_SEGMENT_PATTERN
-        args += ['-f', 'segment', '-segment_format', 'mp4',
-                 '-segment_time', str(int(segment_seconds)),
-                 '-reset_timestamps', '1',
-                 '-strftime', '1',
-                 pattern]
-    else:
-        part = single_part or paths.live_part_name(start_time)
-        args += ['-f', 'mp4', part]
+             '-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy',
+             '-f', 'mp4', '-movflags',
+             '+frag_keyframe+empty_moov+default_base_moof',
+             'pipe:1']
     return args
 
 
 def _stop_ffmpeg(proc):
-    """优雅停止 ffmpeg：先发 q 让它写完文件尾，超时才终止/强杀
+    """优雅停止 ffmpeg：先发 q 让它写完剩余分片，超时才终止/强杀
 
     Returns:
         bool: 是否优雅结束
@@ -159,6 +152,143 @@ def _stop_ffmpeg(proc):
         return False
 
 
+class _Mp4SegmentWriter(object):
+    """ffmpeg stdout 的内存缓存层：攒够缓存阈值落盘，达到容量阈值拆分分段
+
+    ffmpeg 输出的是 fragmented mp4：开头是 ftyp/moov 初始化段，其后是
+    moof/mdat 分片。落盘单位是完整的顶层 box；拆分只在 moof 分片边界发生，
+    并把初始化段写到新分段开头，使每段都是可独立播放的 mp4。
+    """
+
+    READ_SIZE = 256 * 1024
+
+    def __init__(self, recorder, proc, start_time, cache_bytes, segment_bytes):
+        self.recorder = recorder
+        self.proc = proc
+        self.cache_bytes = cache_bytes
+        self.segment_bytes = segment_bytes
+        self.pending = bytearray()      # 已凑齐、尚未落盘的完整 box
+        self.boxbuf = bytearray()       # 尚未凑齐一个 box 的字节
+        self.init_bytes = b''          # 初始化段（ftyp/moov）
+        self.init_done = False
+        self.current = None            # 当前 .part 的原始写入句柄（无缓冲）
+        self.segment_size = 0
+        self.last_name = paths.live_part_name(start_time)
+        self.error = ''
+
+    def run(self):
+        try:
+            while True:
+                chunk = self.proc.stdout.read1(self.READ_SIZE)
+                if not chunk:
+                    break
+                self.boxbuf.extend(chunk)
+                self._consume_boxes()
+            # size=0 之类延伸到流结束的尾部字节，只在 EOF 时落盘
+            if self.boxbuf:
+                self.pending.extend(self.boxbuf)
+                self.boxbuf.clear()
+        except Exception as exc:
+            self.error = str(exc)
+        finally:
+            try:
+                self._flush(force=True)
+            except Exception as exc:
+                self.error = self.error or str(exc)
+            self._close()
+            try:
+                self.proc.stdout.close()
+            except Exception:
+                pass
+            self.recorder.buffered_size = 0
+
+    def _consume_boxes(self):
+        buf = self.boxbuf
+        pos = 0
+        while len(buf) - pos >= 8:
+            size = struct.unpack_from('>I', buf, pos)[0]
+            header = 8
+            if size == 1:
+                if len(buf) - pos < 16:
+                    break
+                size = struct.unpack_from('>Q', buf, pos + 8)[0]
+                header = 16
+            elif size == 0:
+                break
+            if size < header or size > len(buf) - pos:
+                break
+            box_type = bytes(buf[pos + 4:pos + 8]).decode('latin-1')
+            box = bytes(buf[pos:pos + size])
+            pos += size
+            self._accept_box(box_type, box)
+        if pos:
+            del buf[:pos]
+        self._update_cached()
+
+    def _accept_box(self, box_type, box):
+        if not self.init_done and box_type != 'moof':
+            self.init_bytes += box
+            self.pending.extend(box)
+        else:
+            if not self.init_done:
+                self.init_done = True
+            if box_type == 'moof' and self._need_split():
+                self._split()
+            self.pending.extend(box)
+        if len(self.pending) >= self.cache_bytes:
+            self._flush()
+
+    def _need_split(self):
+        return bool(self.segment_bytes and self.init_bytes
+                    and self.segment_size + len(self.pending)
+                    >= self.segment_bytes)
+
+    def _next_name(self):
+        now = time.time()
+        while True:
+            name = paths.live_part_name(
+                time.strftime(TIME_FMT, time.localtime(now)))
+            if name != self.last_name:
+                return name
+            now += 1
+
+    def _split(self):
+        self._flush(force=True)
+        if not self.init_bytes:
+            return
+        self._close()
+        name = self._next_name()
+        self.current = open(os.path.join(self.recorder.live_dir, name),
+                            'wb', buffering=0)
+        self.current.write(self.init_bytes)
+        self.segment_size = len(self.init_bytes)
+        self.last_name = name
+
+    def _flush(self, force=False):
+        if not self.pending or (not force and len(self.pending)
+                                < self.cache_bytes):
+            return
+        if self.current is None:
+            self.current = open(
+                os.path.join(self.recorder.live_dir, self.last_name),
+                'wb', buffering=0)
+        self.current.write(self.pending)
+        self.segment_size += len(self.pending)
+        self.pending.clear()
+        self._update_cached()
+
+    def _update_cached(self):
+        self.recorder.buffered_size = len(self.pending) + len(self.boxbuf)
+
+    def _close(self):
+        if self.current is not None:
+            try:
+                self.current.close()
+            except OSError:
+                pass
+            self.current = None
+
+
 class LiveRecorder(object):
     """单次直播录制任务的状态与执行"""
 
@@ -169,7 +299,8 @@ class LiveRecorder(object):
         self.task = task
         self.ffmpeg = ffmpeg
 
-        self.segment_seconds = max(0, int(options.get('live_segment_seconds') or 0))
+        self.cache_bytes = max(1, int(options.get('live_cache_mb') or 100)) * 1024 * 1024
+        self.segment_bytes = max(0, int(options.get('live_segment_mb') or 0)) * 1024 * 1024
         self.max_duration = max(0, int(options.get('live_max_duration') or 0))
         self.max_size_bytes = max(0, float(options.get('live_max_size_mb') or 0)) * 1024 * 1024
         self.max_retry = max(0, int(options.get('live_reconnect_retry') or 0))
@@ -187,6 +318,7 @@ class LiveRecorder(object):
         self.retry_count = 0
         self.session_no = 0
         self.end_reason = ''
+        self.buffered_size = 0         # 内存缓存里尚未落盘的字节数
 
     # ---------------- 回调 ----------------
 
@@ -324,9 +456,9 @@ class LiveRecorder(object):
     # ---------------- 统计与日志 ----------------
 
     def _stats(self):
-        size = 0
+        size = self.buffered_size
         if self.live_dir:
-            size = max(0, _dir_size(self.live_dir) - self.baseline_size)
+            size += max(0, _dir_size(self.live_dir) - self.baseline_size)
         active = len(self._list_parts())
         return {
             'segments': len(self.files) + active,
@@ -350,28 +482,35 @@ class LiveRecorder(object):
     # ---------------- 单个 ffmpeg 会话 ----------------
 
     def _start_ffmpeg(self, info, start_time):
-        cmd = build_ffmpeg_args(self.ffmpeg, info, self.segment_seconds,
-                                start_time)
+        cmd = build_ffmpeg_args(self.ffmpeg, info)
         flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0
-        # ffmpeg 在 Windows 下无法稳定处理含中文的绝对输出路径，统一以
-        # live/ 为工作目录，命令行里只传相对文件名（纯 ASCII 字符）
+        # 视频数据从 stdout 交给内存缓存层；命令行不再带输出文件名，
+        # 避免 Windows 下含中文的绝对路径问题
         proc = subprocess.Popen(
             cmd, cwd=self.live_dir, stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             creationflags=flags)
-        tail = collections.deque(maxlen=20)
+        try:
+            tail = collections.deque(maxlen=20)
 
-        def drain():
-            try:
-                for raw in iter(proc.stderr.readline, b''):
-                    line = raw.decode('utf-8', 'replace').strip()
-                    if line:
-                        tail.append(line)
-            except Exception:
-                pass
+            def drain():
+                try:
+                    for raw in iter(proc.stderr.readline, b''):
+                        line = raw.decode('utf-8', 'replace').strip()
+                        if line:
+                            tail.append(line)
+                except Exception:
+                    pass
 
-        threading.Thread(target=drain, daemon=True).start()
-        return proc, tail
+            threading.Thread(target=drain, daemon=True).start()
+            writer = _Mp4SegmentWriter(self, proc, start_time,
+                                        self.cache_bytes, self.segment_bytes)
+            writer_thread = threading.Thread(target=writer.run, daemon=True)
+            writer_thread.start()
+        except Exception:
+            proc.kill()
+            raise
+        return proc, tail, writer, writer_thread
 
     def _record_session(self, info):
         """启动一次 ffmpeg 录制并监控到结束/取消/达到上限"""
@@ -380,7 +519,7 @@ class LiveRecorder(object):
             self.record_start_ts = session_start
         start_time = time.strftime(TIME_FMT, time.localtime(session_start))
         try:
-            proc, tail = self._start_ffmpeg(info, start_time)
+            proc, tail, writer, writer_thread = self._start_ffmpeg(info, start_time)
         except Exception as exc:
             return {'kind': 'fatal', 'error': '启动 ffmpeg 失败：{}'.format(exc),
                     'session_seconds': 0}
@@ -408,9 +547,13 @@ class LiveRecorder(object):
             if rc is not None:
                 break
             now = time.time()
-            if self.segment_seconds > 0 and now - last_rename_check >= 0.5:
+            if self.segment_bytes > 0 and now - last_rename_check >= 0.5:
                 last_rename_check = now
                 self._finalize_closed_parts()
+            if writer.error:
+                graceful = _stop_ffmpeg(proc)
+                rc = proc.returncode
+                break
             if self.max_duration and (now - (self.record_start_ts
                                              or self.start_ts)) >= self.max_duration:
                 limit_reason = '达到最长录制时长'
@@ -427,7 +570,14 @@ class LiveRecorder(object):
                 self._progress_log()
             time.sleep(0.5)
 
+        # 等缓存层把管道里剩余数据落盘并关闭 .part，再统一收尾
+        writer_thread.join(timeout=20)
+        if writer_thread.is_alive():
+            graceful = False
         self._finish_parts(graceful=graceful)
+        if writer.error and not stopped and not limit_reason:
+            return {'kind': 'fatal', 'error': '写盘失败：{}'.format(writer.error),
+                    'session_seconds': time.time() - session_start}
         if stopped:
             return {'kind': 'stopped', 'graceful': graceful,
                     'session_seconds': time.time() - session_start}

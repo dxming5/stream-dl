@@ -181,7 +181,8 @@ _PLATFORM_DEFAULTS = {
     'following_interval': '1.0',
     'referer': '',
     'accept': '',
-    'live_segment_seconds': '1800',
+    'live_cache_mb': '100',
+    'live_segment_mb': '2048',
     'live_wait_seconds': '30',
     'live_max_duration': '0',
     'live_max_size_mb': '0',
@@ -227,8 +228,8 @@ def platform_settings(key):
               page_wait / page_load_timeout / month_days / browser_channel /
               proxy / timeout_ms / following_max_scroll / following_limit /
               following_interval / referer / accept /
-              live_segment_seconds / live_wait_seconds / live_max_duration /
-              live_max_size_mb / live_reconnect_retry / live_reconnect_interval /
+              live_cache_mb / live_segment_mb / live_wait_seconds /
+              live_max_duration / live_max_size_mb / live_reconnect_retry / live_reconnect_interval /
               live_progress_seconds
     """
     fallback = _PLATFORM_DEFAULTS
@@ -274,7 +275,8 @@ def platform_settings(key):
         'following_interval': decimal('following_interval', 0.0),
         'referer': raw('referer'),
         'accept': raw('accept'),
-        'live_segment_seconds': number('live_segment_seconds', 0),
+        'live_cache_mb': number('live_cache_mb', 1),
+        'live_segment_mb': number('live_segment_mb', 0),
         'live_wait_seconds': number('live_wait_seconds', 5),
         'live_max_duration': number('live_max_duration', 0),
         'live_max_size_mb': number('live_max_size_mb', 0),

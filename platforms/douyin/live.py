@@ -74,6 +74,8 @@ OFFLINE_LIVE_RE = re.compile(
 # 首屏 RSC 数据里的 web_rid 常被转义成 \"web_rid\":\"123\"，两种形式都兼容
 WEB_RID_RE = re.compile(r'\\?"web_rid\\?"\s*:\s*\\?"(\d{3,20})\\?"')
 ROOT_LIVE_RE = re.compile(r'/root/live/(\d{3,20})')
+NICKNAME_RE = re.compile(
+    r'\\?"nickname\\?"\s*:\s*\\?"((?:[^"\\]|\\(?!")){1,128})\\?"')
 
 # 屏蔽浏览器的 HEVC 能力检测：否则有头模式下页面会请求 H.265 的 FLV 流，
 # 而内置 ffmpeg 无法解析 FLV 里的 H.265（Video codec (c) is not implemented），
@@ -164,6 +166,79 @@ def _html_stream_urls(html):
                     if url not in urls:
                         urls.append(url)
     return urls
+
+
+def _profile_nickname_in_text(text, sec_uid):
+    """在含目标 sec_uid 的 JSON 对象里取 nickname，避免取到别人的昵称"""
+    if not sec_uid:
+        return ''
+    mark = re.compile(r'\\?"sec_uid\\?"\s*:\s*\\?"'
+                      + re.escape(sec_uid) + r'\\?"')
+    for hit in mark.finditer(text or ''):
+        start = text.rfind('{', max(0, hit.start() - 4000), hit.start())
+        if start < 0:
+            continue
+        depth = 0
+        in_str = False
+        escaped = False
+        end = -1
+        for index in range(start, min(len(text), hit.start() + 12000)):
+            ch = text[index]
+            if in_str:
+                if escaped:
+                    escaped = False
+                elif ch == '\\':
+                    escaped = True
+                elif ch == '"':
+                    in_str = False
+            elif ch == '"':
+                in_str = True
+            elif ch == '{':
+                depth += 1
+            elif ch == '}':
+                depth -= 1
+                if depth == 0:
+                    end = index + 1
+                    break
+        if end < 0:
+            continue
+        match = NICKNAME_RE.search(text[start:end])
+        if not match:
+            continue
+        try:
+            nickname = json.loads('"' + match.group(1) + '"').strip()
+            if '\\u' in nickname:  # RSC 里的双重转义
+                nickname = json.loads('"' + nickname + '"').strip()
+        except ValueError:
+            continue
+        if nickname and len(nickname) <= 64 and '<' not in nickname:
+            return nickname
+    return ''
+
+
+def _html_profile_nickname(html, sec_uid):
+    """主页首屏 RSC 数据里与目标 sec_uid 同属一个对象的昵称"""
+    text = html or ''
+    fragments = []
+    normalized = text.replace('\\"', '"')
+    fragments.append(normalized)
+    if normalized != text:
+        fragments.append(text)
+    for script in re.findall(r'<script[^>]*>(.*?)</script>', text, re.S):
+        for match in SCRIPT_PUSH_RE.finditer(script):
+            try:
+                decoded = json.loads('"' + match.group(1) + '"')
+            except ValueError:
+                continue
+            plain = decoded.replace('\\"', '"')
+            fragments.append(plain)
+            if plain != decoded:
+                fragments.append(decoded)
+    for fragment in fragments:
+        name = _profile_nickname_in_text(fragment, sec_uid)
+        if name:
+            return name
+    return ''
 
 
 def _html_live_rids(html):
@@ -397,8 +472,8 @@ def fetch_live_stream(target, options=None, on_progress=None, should_stop=None,
             return
         mark = str(user.get('sec_uid') or user.get('sec_user_id') or '').strip()
         expected = state['profile']['sec_uid']
-        if mark and expected and mark != expected:
-            return              # /profile/self/ 等接口不是目标博主
+        if mark != expected:
+            return              # /profile/self/ 或没带 sec_uid 的对象，不是目标博主
         nickname = str(user.get('nickname') or '').strip()
         if nickname and not state['profile']['nickname']:
             state['profile']['nickname'] = nickname
@@ -513,6 +588,10 @@ def fetch_live_stream(target, options=None, on_progress=None, should_stop=None,
                     html = state['page'].content()
                 except Exception:
                     return
+                # 昵称只认主页数据：直播间页面里可能有登录账号、推荐主播的昵称
+                if USER_HOME in current_url() and not state['profile']['nickname']:
+                    state['profile']['nickname'] = _html_profile_nickname(
+                        html, state['profile']['sec_uid'])
                 for url in _html_stream_urls(html):
                     add_stream(url, from_api=True)
                 for rid in _html_live_rids(html):
@@ -527,6 +606,24 @@ def fetch_live_stream(target, options=None, on_progress=None, should_stop=None,
                     logged = True
                 if not logged:
                     emit('检测到未登录：直播录制需要登录态，请在浏览器窗口完成登录')
+
+            def wait_profile_nickname(total):
+                """录制前必须拿到目标博主昵称：资料接口常晚于直播入口到达"""
+                deadline = time.time() + total
+                while not state['profile']['nickname'] and time.time() < deadline:
+                    if cancelled():
+                        raise RuntimeError('已取消')
+                    harvest_html()
+                    if state['profile']['nickname']:
+                        break
+                    try:
+                        state['page'].wait_for_timeout(300)
+                    except Exception:
+                        break
+                if not state['profile']['nickname']:
+                    raise RuntimeError(
+                        '未取到主播昵称：请确认主页链接正确且已登录，'
+                        '已停止录制以免把录像登记到错误目录')
 
             def live_page_in_context():
                 """点击头像可能另开标签页：找出已是直播间地址的页面"""
@@ -588,6 +685,7 @@ def fetch_live_stream(target, options=None, on_progress=None, should_stop=None,
                     if opened is not None:
                         if _is_offline_live_url(opened.url or ''):
                             raise RuntimeError('该博主当前未开播')
+                        wait_profile_nickname(total)
                         if opened is not state['page']:
                             watch(opened)
                             state['page'] = opened
@@ -604,6 +702,7 @@ def fetch_live_stream(target, options=None, on_progress=None, should_stop=None,
                     if not live_url and state['live_rids']:
                         live_url = LIVE_HOME + state['live_rids'][0]
                     if live_url:
+                        wait_profile_nickname(total)
                         enter_live(live_url)
                         remember_web_rid(live_url)
                         return
@@ -704,6 +803,8 @@ def fetch_live_stream(target, options=None, on_progress=None, should_stop=None,
                 pass
 
     profile = state['profile']
+    if not profile['nickname']:
+        raise RuntimeError('未取到主播昵称：已停止录制以免把录像登记到错误目录')
     sec_uid = profile['sec_uid']
     web_rid = state['web_rid']
     room_id = state['room_id']

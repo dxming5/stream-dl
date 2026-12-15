@@ -171,10 +171,6 @@ def live_path(key, name, create_time, ext='mp4'):
                         '{}.{}'.format(create_time, ext))
 
 
-# ffmpeg 以 live/ 为工作目录运行，下列文件名不含目录，避免中文路径问题
-LIVE_SEGMENT_PATTERN = '%Y-%m-%d %H.%M.%S.' + PART_EXT
-
-
 def live_part_name(create_time):
     """直播录制中的临时文件名（相对 live/ 目录）：{开始时间}.part"""
     return '{}.{}'.format(create_time, PART_EXT)
