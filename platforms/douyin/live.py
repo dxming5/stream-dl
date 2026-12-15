@@ -77,38 +77,7 @@ ROOT_LIVE_RE = re.compile(r'/root/live/(\d{3,20})')
 NICKNAME_RE = re.compile(
     r'\\?"nickname\\?"\s*:\s*\\?"((?:[^"\\]|\\(?!")){1,128})\\?"')
 
-# 屏蔽浏览器的 HEVC 能力检测：否则有头模式下页面会请求 H.265 的 FLV 流，
-# 而内置 ffmpeg 无法解析 FLV 里的 H.265（Video codec (c) is not implemented），
-# 强制页面改拉 H.264 流
-NO_HEVC_SCRIPT = r"""
-(() => {
-  try {
-    const orig = MediaSource.isTypeSupported.bind(MediaSource);
-    MediaSource.isTypeSupported = (t) =>
-      /hevc|hvc1|hev1|h265/i.test(String(t)) ? false : orig(t);
-  } catch (e) {}
-  try {
-    const orig = HTMLMediaElement.prototype.canPlayType;
-    HTMLMediaElement.prototype.canPlayType = function (t) {
-      return /hevc|hvc1|hev1|h265/i.test(String(t)) ? '' : orig.call(this, t);
-    };
-  } catch (e) {}
-  try {
-    if (navigator.mediaCapabilities && navigator.mediaCapabilities.decodingInfo) {
-      const orig = navigator.mediaCapabilities.decodingInfo.bind(navigator.mediaCapabilities);
-      navigator.mediaCapabilities.decodingInfo = (cfg) => {
-        const codec = (cfg && cfg.video && cfg.video.codec) || '';
-        if (/hevc|hvc1|hev1|h265/i.test(codec)) {
-          return Promise.resolve({supported: false, smooth: false, powerEfficient: false});
-        }
-        return orig(cfg);
-      };
-    }
-  } catch (e) {}
-})();
-"""
-
-
+# 流地址里的 HEVC 标记：用于给录制的 MP4 打 hvc1 标签，提升播放器兼容性
 def _is_hevc_url(url):
     low = (url or '').lower()
     return 'biz_vcodec=h265' in low or 'bytevc1' in low or 'h265' in low
@@ -408,7 +377,6 @@ def fetch_live_stream(target, options=None, on_progress=None, should_stop=None,
     state = {
         'api_streams': [],
         'req_streams': [],
-        'hevc_streams': [],
         'room_id': '',
         'title': '',
         'web_rid': '',
@@ -439,10 +407,6 @@ def fetch_live_stream(target, options=None, on_progress=None, should_stop=None,
         if not state['in_live']:
             return
         if not _has_media_hint(stream):
-            return
-        if _is_hevc_url(stream):
-            if stream not in state['hevc_streams']:
-                state['hevc_streams'].append(stream)
             return
         bucket = state['api_streams'] if from_api else state['req_streams']
         if stream not in bucket:
@@ -561,7 +525,6 @@ def fetch_live_stream(target, options=None, on_progress=None, should_stop=None,
             playwright, profile_dir, headless,
             channel=channel, proxy=proxy)
         try:
-            context.add_init_script(NO_HEVC_SCRIPT)
             page = (context.pages[0] if context.pages
                     else browser.new_background_page(context))
             if page is None:
@@ -739,13 +702,13 @@ def fetch_live_stream(target, options=None, on_progress=None, should_stop=None,
                     if _is_offline_live_url(current_url()) \
                             or offline_page_in_context() is not None:
                         raise RuntimeError('该博主当前未开播')
-                    if best_stream() or state['hevc_streams']:
+                    if best_stream():
                         break
                     try:
                         state['page'].wait_for_timeout(500)
                     except Exception:
                         break
-                    if best_stream() or state['hevc_streams']:
+                    if best_stream():
                         break
                     now = time.time()
                     if now - last_html_check >= 1.5:
@@ -775,11 +738,6 @@ def fetch_live_stream(target, options=None, on_progress=None, should_stop=None,
             wait_stream(total)
 
             stream = best_stream()
-            if not stream and state['hevc_streams']:
-                raise RuntimeError(
-                    '仅获取到 H.265 直播流，当前内置 ffmpeg 不支持解析 FLV 中的 '
-                    'H.265；请重启程序后重试（页面登录态异常时可清除 '
-                    '.pw_profile/douyin 后重新登录）')
             if not stream:
                 raise RuntimeError(
                     '未获取到直播流地址：请确认直播间已开播、主页链接正确，且已登录')
@@ -818,4 +776,5 @@ def fetch_live_stream(target, options=None, on_progress=None, should_stop=None,
         'web_rid': web_rid,
         'title': state['title'],
         'headers': headers,
+        'video_tag': 'hvc1' if _is_hevc_url(stream) else '',
     }

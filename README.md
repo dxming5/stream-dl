@@ -183,7 +183,7 @@ powershell -ExecutionPolicy Bypass -File .\package\build.ps1 -InstallDeps
 - 真实浏览器先打开博主主页，从用户资料接口取昵称 / 粉丝数 / `sec_uid`，再沿主页直播入口（头像链接或「直播中」）进入直播间取拉流地址，不手工构造签名参数；首次需在浏览器窗口中完成登录
 - 主播身份只认主页链接里的 `sec_uid` 与主页资料，`author.json` 写入主页链接，因此直播录像与该博主的作品落在同一个「昵称 uid=xxx」目录；直播间接口响应的 `data.user` 可能是登录账号，不采信，房间主播与主页不一致时直接报错，避免录错博主
 - 录制前必须取到与该 `sec_uid` 同属一个用户对象的昵称（资料接口或主页首屏数据）；取不到就报错停止，不会用「直播间」或页面里其他人的昵称登记目录
-- 录制由 `imageio-ffmpeg` 包内置的 ffmpeg 完成，无需手动安装 ffmpeg 或配置 `PATH`
+- 录制由 `imageio-ffmpeg` 包内置的 ffmpeg 完成（≥ 0.6.0 内置 FFmpeg 7.1，支持 HEVC / AV1 流的 `-c copy` 录制，HEVC 输出自动打 `hvc1` 标签），无需手动安装 ffmpeg 或配置 `PATH`；如需改用系统完整版 ffmpeg，可设置环境变量 `STREAM_DL_FFMPEG` 指向其可执行文件
 - 录制文件落在 `{download_dir}/douyin/{主播昵称} uid={uid}/live/`，文件名为每段开始时间 `YYYY-MM-DD HH.MM.SS.mp4`
 - 默认每段 2 GB，用内存缓存攒够 100 MB 才落盘一次；断流后自动重新获取流地址并对齐新分段；缓存大小、分段容量、最大时长、大小上限、重连次数等见 `conf/douyin.ini`
 - 直播任务与作品抓取共用同一时刻只允许一个任务的限制
@@ -361,7 +361,7 @@ powershell -ExecutionPolicy Bypass -File .\package\build.ps1 -InstallDeps
 - **Flask ≥ 2.2**（Web 服务）
 - **Pillow ≥ 9.0**（缩略图生成）
 - **Playwright ≥ 1.40**（一键抓取必需，未安装时抓取入口不可用）
-- **imageio-ffmpeg ≥ 0.4.9**（直播录制必需，内置 ffmpeg 可执行文件，无需单独安装系统软件）
+- **imageio-ffmpeg ≥ 0.6.0**（直播录制必需，内置 FFmpeg 7.1 可执行文件，支持 HEVC / AV1，无需单独安装系统软件）
 - **pillow-heif ≥ 0.10.0**（小红书 HEIC 图片转 JPG；未安装时保留原文件，不影响其他功能）
 - **pypinyin ≥ 0.49**（博主列表按昵称拼音排序；启动时必需）
 

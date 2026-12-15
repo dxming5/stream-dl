@@ -12,6 +12,7 @@ ffmpeg 拉流录制到 <博主>/live/{开始时间}.mp4（与 video/、picture/ 
 import collections
 import os
 import re
+import shutil
 import struct
 import subprocess
 import threading
@@ -62,14 +63,24 @@ def format_size(num_bytes):
 
 
 def find_ffmpeg():
-    """获取 imageio-ffmpeg 自带的 ffmpeg 可执行文件路径；不可用时返回空串"""
+    """获取 ffmpeg 可执行文件路径；不可用时返回空串
+
+    优先读环境变量 STREAM_DL_FFMPEG 指定的路径（便于换用完整构建），
+    其次 imageio-ffmpeg 自带的二进制，最后回落到 PATH 里的系统 ffmpeg。
+    """
+    override = (os.environ.get('STREAM_DL_FFMPEG') or '').strip().strip('"')
+    if override and os.path.isfile(override):
+        return override
     try:
         import imageio_ffmpeg
         path = imageio_ffmpeg.get_ffmpeg_exe()
     except Exception:
-        return ''
+        path = ''
     if path and os.path.isfile(path):
         return path
+    system = shutil.which('ffmpeg')
+    if system:
+        return system
     return ''
 
 
@@ -185,8 +196,11 @@ def build_ffmpeg_args(ffmpeg, info):
             and '\n' not in cookie:
         args += ['-headers', 'Cookie: {}\r\n'.format(cookie)]
     args += ['-i', info['stream_url'],
-             '-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy',
-             '-f', 'mp4', '-movflags',
+             '-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy']
+    video_tag = info.get('video_tag')
+    if video_tag:
+        args += ['-tag:v', video_tag]
+    args += ['-f', 'mp4', '-movflags',
              '+frag_keyframe+empty_moov+default_base_moof',
              'pipe:1']
     return args
