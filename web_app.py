@@ -7,6 +7,7 @@ Web 入口模块
     python web_app.py
 """
 
+import logging
 import socket
 
 from core import config, paths
@@ -44,6 +45,9 @@ def main():
 
     print('  下载目录：{}'.format(paths.download_root()))
     print('  Web 地址：{}  （Ctrl+C 退出，请手动在浏览器打开）'.format(url))
+
+    # 关闭 Werkzeug 的逐请求访问日志（前端高频轮询会刷屏），仅保留警告/错误
+    logging.getLogger('werkzeug').setLevel(logging.WARNING)
 
     # 已移除 threading.Timer(1.0, lambda: webbrowser.open(url)).start()：
     # 自动打开浏览器会唤起/激活浏览器窗口并把系统焦点带到最前。
