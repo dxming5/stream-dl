@@ -91,7 +91,7 @@ stream-dl/
 
 ## 下载目录布局
 
-下载根目录由 `conf/config.ini` 的 `[download] download_dir` 决定，与代码目录无关：
+下载根目录由 `conf/config.ini` 的 `[download] download_dir` 决定：Windows 下按配置使用（仓库默认 `F:/图片/`）；Linux 下配置为 Windows 盘符路径时自动回退到项目下的 `download/` 目录，与启动时的工作目录无关：
 
 ```
 {download_dir}/
@@ -115,7 +115,7 @@ stream-dl/
 说明：
 
 - 下载根目录不存在时自动创建；创建失败（盘符不存在、无权限等）程序报错退出
-- 相对路径按**启动程序时所在的工作目录**解析，换目录启动会指向不同位置，建议直接写绝对路径
+- 相对路径按**项目根目录**解析，换启动目录不会改变位置；Windows 盘符路径（如 `F:/图片/`）在 Windows 下原样使用，在 Linux 下自动回退到项目下的 `download/` 目录
 - 每个博主一个目录 `{download_dir}/{平台 key}/{昵称} uid={uid}/`，不存在时自动创建
 - **uid 是博主唯一标识**：目录名后缀 ` uid=` 后面的就是平台用户 ID（抖音 `sec_user_id`、微博数字 `uid`、小红书 `user_id`）。两位博主同名时靠这段后缀区分，昵称改了目录整体改名（`旧名 uid=x` → `新名 uid=x`），内容不搬不拷
 - 平台目录下的一级子目录中，含 `author.json`、`video/`、`picture/` 或 `live/` 才算博主；零散文件与 `.preview/` 等隐藏目录会被忽略
@@ -299,7 +299,7 @@ powershell -ExecutionPolicy Bypass -File .\package\build.ps1 -InstallDeps
 
 | 段 | 参数 | 仓库内默认值 | 说明 |
 |---|---|---|---|
-| `[download]` | `download_dir` | `F:/图片/` | 下载根目录；不存在会自动创建，创建失败报错退出；相对路径按启动时的工作目录解析，建议写绝对路径 |
+| `[download]` | `download_dir` | `F:/图片/` | 下载根目录；不存在会自动创建，创建失败报错退出；Windows 下按配置使用，Linux 下配置 Windows 盘符路径时自动回退到项目下的 `download/`；相对路径按项目根目录解析 |
 | `[download]` | `timeout` | `30` | 单个 URL 的下载超时（秒） |
 | `[download]` | `max_retry` | `3` | 下载失败后的重试次数（最多尝试 `max_retry + 1` 次） |
 | `[download]` | `interval` | `0,0` | 每篇下载完成后到下一篇之间的随机间隔（秒），格式 `最小值,最大值`；`0,0` 表示不等待 |

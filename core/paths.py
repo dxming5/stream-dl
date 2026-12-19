@@ -30,6 +30,7 @@
 """
 
 import os
+import re
 
 from core import config
 from core.utils import make_dir, safe_name
@@ -48,11 +49,32 @@ PART_EXT = 'part'                    # 下载中的临时文件后缀
 
 # ---------------- 下载根 / 平台 ----------------
 
+DEFAULT_DOWNLOAD_DIR = 'download'         # 未配置或配置路径不可用时的默认值（相对项目根）
+_WIN_DRIVE_RE = re.compile(r'^[A-Za-z]:[\\/]')
+
+
+def download_root_path():
+    """解析当前生效的下载根目录（不创建）
+
+    绝对路径原样使用；相对路径按项目根解析；Linux 下配置了 Windows 盘符路径时
+    回退到项目下的默认目录，保证路径在两种系统下都可用。
+    """
+    raw = (config.CONFIGURED_DOWNLOAD_DIR or '').strip() or DEFAULT_DOWNLOAD_DIR
+    if os.name != 'nt':
+        raw = raw.replace('\\', '/')
+        if _WIN_DRIVE_RE.match(raw):
+            raw = DEFAULT_DOWNLOAD_DIR
+    root = os.path.expanduser(raw)
+    if not os.path.isabs(root):
+        root = os.path.join(config.BASE_DIR, root)
+    return os.path.abspath(root)
+
+
 def download_root():
     """当前生效的下载根目录（不存在时创建）"""
-    root = config.CONFIGURED_DOWNLOAD_DIR
+    root = download_root_path()
     make_dir(root)
-    return os.path.abspath(root)
+    return root
 
 
 def platform_dir(key):

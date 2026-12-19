@@ -9,7 +9,7 @@ Web 入口模块
 
 import socket
 
-from core import config
+from core import config, paths
 from core.utils import configure_encoding
 
 
@@ -42,7 +42,7 @@ def main():
     port = find_free_port(config.HOST, config.PORT)
     url = 'http://{}:{}'.format(config.HOST, port)
 
-    print('  下载目录：{}'.format(config.CONFIGURED_DOWNLOAD_DIR))
+    print('  下载目录：{}'.format(paths.download_root()))
     print('  Web 地址：{}  （Ctrl+C 退出，请手动在浏览器打开）'.format(url))
 
     # 已移除 threading.Timer(1.0, lambda: webbrowser.open(url)).start()：
